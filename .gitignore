@@ -1,0 +1,16 @@
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+.env
+.env.*
+!.env.example
+
+web/node_modules/
+web/dist/
+web/coverage/
+
+server/bin/
+server/data/
+coverage.out

@@ -1,0 +1,14 @@
+# 开发文档
+
+本目录是 T-Get 的工程标准入口。实现、测试和文档必须在同一次变更中保持一致。
+
+| 文档 | 内容 |
+| --- | --- |
+| [development.md](development.md) | 开发环境、启动、配置、工作流和质量门禁 |
+| [frontend.md](frontend.md) | Vue 3、TypeScript、Element Plus 和前端交互标准 |
+| [backend.md](backend.md) | Gin、认证、错误处理、日志和后端测试标准 |
+| [database.md](database.md) | SQLite schema、迁移、查询和数据安全标准 |
+| [api.md](api.md) | REST API、响应契约、鉴权和错误码标准 |
+| [distribution.md](distribution.md) | Vue 与 Gin 单可执行文件构建和发布标准 |
+
+规则冲突时先修正文档或实现中的错误，再继续开发；不要默许两者长期不一致。
