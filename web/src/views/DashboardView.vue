@@ -1,277 +1,223 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import { CircleAlert, RefreshCw, Server, ShieldCheck, UserRound } from "lucide-vue-next";
-import { getHealth, type Health } from "../api";
-import { useAuthStore } from "../stores/auth";
+import { onMounted, onUnmounted, ref } from "vue";
+import {
+  NButton,
+  NCard,
+  NEmpty,
+  NGrid,
+  NGridItem,
+  NIcon,
+  NResult,
+  NSkeleton,
+  NTag,
+} from "naive-ui";
+import { CircleCheck, CircleX, Gauge, ListChecks } from "lucide-vue-next";
+import { getDashboardSummary, type DashboardSummary } from "../api";
 
-const auth = useAuthStore();
-const health = ref<Health | null>(null);
+const summary = ref<DashboardSummary | null>(null);
 const isLoading = ref(true);
 const errorMessage = ref("");
-const serverTime = computed(() =>
-  health.value ? new Date(health.value.time).toLocaleString("zh-CN") : "-",
-);
+let refreshTimer: number | undefined;
 
-async function fetchHealth(): Promise<void> {
-  isLoading.value = true;
-  errorMessage.value = "";
+function formatSpeed(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B/s";
+  const units = ["B/s", "KB/s", "MB/s", "GB/s"];
+  const index = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
+}
+
+async function fetchSummary(silent = false): Promise<void> {
+  if (!silent) isLoading.value = true;
+  if (!silent) errorMessage.value = "";
   try {
-    health.value = await getHealth();
+    summary.value = await getDashboardSummary();
+    errorMessage.value = "";
   } catch (error) {
-    errorMessage.value = error instanceof Error ? error.message : "无法获取系统状态";
+    if (!silent) {
+      errorMessage.value = error instanceof Error ? error.message : "无法获取任务概览";
+    }
   } finally {
-    isLoading.value = false;
+    if (!silent) isLoading.value = false;
   }
 }
 
-onMounted(fetchHealth);
+onMounted(() => {
+  void fetchSummary();
+  refreshTimer = window.setInterval(() => {
+    if (!isLoading.value) void fetchSummary(true);
+  }, 5000);
+});
+onUnmounted(() => {
+  if (refreshTimer !== undefined) window.clearInterval(refreshTimer);
+});
 </script>
 
 <template>
-  <div class="dashboard-page">
-    <header class="dashboard-page__header">
-      <div>
-        <h1 class="dashboard-page__title">系统概览</h1>
-        <p class="dashboard-page__desc">欢迎回来，{{ auth.user?.displayName || auth.user?.username }}</p>
-      </div>
-      <el-tooltip content="刷新状态" placement="bottom">
-        <el-button circle aria-label="刷新状态" :loading="isLoading" @click="fetchHealth">
-          <RefreshCw v-if="!isLoading" :size="18" />
-        </el-button>
-      </el-tooltip>
-    </header>
-
-    <div class="dashboard-page__grid">
-      <el-card shadow="never" class="dashboard-card">
-        <template #header>
-          <div class="dashboard-card__header">
-            <div class="dashboard-card__title">
-              <Server :size="19" aria-hidden="true" />
-              系统状态
-            </div>
-            <el-tag v-if="health" :type="health.status === 'ok' ? 'success' : 'danger'" effect="light">
-              {{ health.status === "ok" ? "运行正常" : health.status }}
-            </el-tag>
-          </div>
-        </template>
-
-        <el-skeleton v-if="isLoading" :rows="5" animated />
-        <el-result v-else-if="errorMessage" title="状态获取失败" :sub-title="errorMessage">
-          <template #icon>
-            <CircleAlert :size="44" color="var(--el-color-danger)" />
+  <div class="console">
+    <NGrid
+      v-if="isLoading"
+      cols="2 960:4"
+      responsive="self"
+      :x-gap="12"
+      :y-gap="8"
+    >
+      <NGridItem v-for="title in ['任务总数', '当前下载速度', '成功任务', '失败任务']" :key="title">
+        <NCard
+          :title="title"
+          size="small"
+          :bordered="false"
+          :segmented="{ content: true, footer: true }"
+        >
+          <NSkeleton height="36px" width="58%" />
+          <template #footer>
+            <NSkeleton text width="46%" />
           </template>
-          <template #extra>
-            <el-button type="primary" @click="fetchHealth">重试</el-button>
-          </template>
-        </el-result>
-        <dl v-else-if="health" class="dashboard-details">
-          <div class="dashboard-details__item">
-            <dt>服务名称</dt>
-            <dd>{{ health.service }}</dd>
-          </div>
-          <div class="dashboard-details__item">
-            <dt>当前版本</dt>
-            <dd>{{ health.version }}</dd>
-          </div>
-          <div class="dashboard-details__item">
-            <dt>运行环境</dt>
-            <dd>{{ health.environment }}</dd>
-          </div>
-          <div class="dashboard-details__item">
-            <dt>运行时长</dt>
-            <dd>{{ health.uptimeSeconds.toLocaleString() }} 秒</dd>
-          </div>
-          <div class="dashboard-details__item dashboard-details__item--wide">
-            <dt>服务器时间</dt>
-            <dd>{{ serverTime }}</dd>
-          </div>
-        </dl>
-      </el-card>
+        </NCard>
+      </NGridItem>
+    </NGrid>
 
-      <el-card shadow="never" class="dashboard-card">
-        <template #header>
-          <div class="dashboard-card__title">
-            <UserRound :size="19" aria-hidden="true" />
-            当前用户
-          </div>
+    <NCard v-else-if="errorMessage" :bordered="false" size="small" class="proCard">
+      <NResult status="error" title="概览获取失败" :description="errorMessage">
+        <template #footer>
+          <NButton type="primary" @click="fetchSummary()">重试</NButton>
         </template>
-        <div class="dashboard-user">
-          <div class="dashboard-user__avatar" aria-hidden="true">
-            <ShieldCheck :size="26" />
+      </NResult>
+    </NCard>
+
+    <NGrid
+      v-else-if="summary"
+      cols="2 960:4"
+      responsive="self"
+      :x-gap="12"
+      :y-gap="8"
+    >
+      <NGridItem>
+        <NCard
+          title="任务总数"
+          size="small"
+          :bordered="false"
+          :segmented="{ content: true, footer: true }"
+        >
+          <template #header-extra>
+            <NTag type="info" size="small">{{ summary.runningTasks }} 运行中</NTag>
+          </template>
+          <div class="console-stat console-stat--primary">
+            <NIcon :size="28"><ListChecks aria-hidden="true" /></NIcon>
+            <strong>{{ summary.totalTasks.toLocaleString() }}</strong>
           </div>
-          <div>
-            <strong class="dashboard-user__name">
-              {{ auth.user?.displayName || auth.user?.username || "-" }}
-            </strong>
-            <span class="dashboard-user__role">{{ auth.user?.role || "-" }}</span>
+          <template #footer>
+            <span class="console-stat__desc">全部下载与导出任务</span>
+          </template>
+        </NCard>
+      </NGridItem>
+
+      <NGridItem>
+        <NCard
+          title="当前下载速度"
+          size="small"
+          :bordered="false"
+          :segmented="{ content: true, footer: true }"
+        >
+          <template #header-extra>
+            <NTag type="warning" size="small">实时</NTag>
+          </template>
+          <div class="console-stat console-stat--speed">
+            <NIcon :size="28"><Gauge aria-hidden="true" /></NIcon>
+            <strong>{{ formatSpeed(summary.downloadSpeedBytes) }}</strong>
           </div>
-        </div>
-        <dl class="dashboard-user__details">
-          <div class="dashboard-user__item">
-            <dt>用户名</dt>
-            <dd>{{ auth.user?.username || "-" }}</dd>
+          <template #footer>
+            <span class="console-stat__desc">所有运行任务合计</span>
+          </template>
+        </NCard>
+      </NGridItem>
+
+      <NGridItem>
+        <NCard
+          title="成功任务"
+          size="small"
+          :bordered="false"
+          :segmented="{ content: true, footer: true }"
+        >
+          <template #header-extra>
+            <NTag type="success" size="small">已完成</NTag>
+          </template>
+          <div class="console-stat console-stat--success">
+            <NIcon :size="28"><CircleCheck aria-hidden="true" /></NIcon>
+            <strong>{{ summary.successTasks.toLocaleString() }}</strong>
           </div>
-          <div class="dashboard-user__item">
-            <dt>显示名称</dt>
-            <dd>{{ auth.user?.displayName || "-" }}</dd>
+          <template #footer>
+            <span class="console-stat__desc">已完成下载</span>
+          </template>
+        </NCard>
+      </NGridItem>
+
+      <NGridItem>
+        <NCard
+          title="失败任务"
+          size="small"
+          :bordered="false"
+          :segmented="{ content: true, footer: true }"
+        >
+          <template #header-extra>
+            <NTag type="error" size="small">异常</NTag>
+          </template>
+          <div class="console-stat console-stat--error">
+            <NIcon :size="28"><CircleX aria-hidden="true" /></NIcon>
+            <strong>{{ summary.failedTasks.toLocaleString() }}</strong>
           </div>
-          <div class="dashboard-user__item">
-            <dt>角色</dt>
-            <dd><el-tag type="info" effect="plain">{{ auth.user?.role || "-" }}</el-tag></dd>
-          </div>
-        </dl>
-      </el-card>
-    </div>
+          <template #footer>
+            <span class="console-stat__desc">需要检查任务日志</span>
+          </template>
+        </NCard>
+      </NGridItem>
+    </NGrid>
+
+    <NCard v-else :bordered="false" size="small" class="proCard">
+      <NEmpty description="暂无任务概览" />
+    </NCard>
   </div>
 </template>
 
 <style scoped>
-.dashboard-page {
+.console {
   width: 100%;
-  max-width: 1240px;
-  margin: 0 auto;
 }
 
-.dashboard-page__header {
+.console-stat {
   display: flex;
-  margin-bottom: 24px;
+  min-height: 68px;
+  padding: 8px 4px;
   align-items: center;
-  justify-content: space-between;
   gap: 16px;
 }
 
-.dashboard-page__title {
-  margin: 0;
-  color: var(--el-text-color-primary);
-  font-size: 24px;
-  line-height: 32px;
-}
-
-.dashboard-page__desc {
-  margin: 4px 0 0;
-  color: var(--el-text-color-secondary);
-  font-size: 14px;
-}
-
-.dashboard-page__grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(300px, 1fr);
-  gap: 16px;
-}
-
-.dashboard-card {
-  border-radius: var(--el-border-radius-base);
-}
-
-.dashboard-card__header,
-.dashboard-card__title {
-  display: flex;
-  align-items: center;
-}
-
-.dashboard-card__header {
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.dashboard-card__title {
-  gap: 8px;
-  color: var(--el-text-color-primary);
-  font-weight: 600;
-}
-
-.dashboard-details {
-  display: grid;
-  margin: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-
-.dashboard-details__item {
+.console-stat strong {
   min-width: 0;
-  padding: 16px 0;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-}
-
-.dashboard-details__item:nth-child(odd) {
-  padding-right: 16px;
-}
-
-.dashboard-details__item:nth-child(even) {
-  padding-left: 16px;
-  border-left: 1px solid var(--el-border-color-lighter);
-}
-
-.dashboard-details__item--wide {
-  grid-column: 1 / -1;
-  border-bottom: 0;
-}
-
-.dashboard-details dt,
-.dashboard-user__item dt {
-  margin-bottom: 6px;
-  color: var(--el-text-color-secondary);
-  font-size: 13px;
-}
-
-.dashboard-details dd,
-.dashboard-user__item dd {
-  margin: 0;
   overflow-wrap: anywhere;
-  color: var(--el-text-color-primary);
-  font-size: 15px;
+  color: #262626;
+  font-size: 28px;
   font-weight: 500;
+  line-height: 36px;
 }
 
-.dashboard-user {
-  display: flex;
-  padding-bottom: 20px;
-  align-items: center;
-  gap: 12px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
+.console-stat--primary .n-icon {
+  color: #69c0ff;
 }
 
-.dashboard-user__avatar {
-  display: flex;
-  width: 48px;
-  height: 48px;
-  flex: 0 0 48px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: var(--el-color-success-light-9);
-  color: var(--el-color-success);
+.console-stat--speed .n-icon {
+  color: #ffd666;
 }
 
-.dashboard-user__name,
-.dashboard-user__role {
-  display: block;
+.console-stat--success .n-icon {
+  color: #5cdbd3;
 }
 
-.dashboard-user__name {
-  color: var(--el-text-color-primary);
-  font-size: 16px;
+.console-stat--error .n-icon {
+  color: #ff9c6e;
 }
 
-.dashboard-user__role {
-  margin-top: 4px;
-  color: var(--el-text-color-secondary);
+.console-stat__desc {
+  color: #8c8c8c;
   font-size: 13px;
 }
-
-.dashboard-user__details {
-  margin: 8px 0 0;
-}
-
-.dashboard-user__item {
-  display: flex;
-  padding: 12px 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.dashboard-user__item dt {
-  margin: 0;
-}
-
 </style>

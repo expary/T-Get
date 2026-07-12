@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from "vue-router";
-import AdminLayout from "./layout/AdminLayout.vue";
+import Layout from "./layout/index.vue";
 import { useAuthStore } from "./stores/auth";
 
 const router = createRouter({
@@ -13,12 +13,32 @@ const router = createRouter({
     },
     {
       path: "/",
-      component: AdminLayout,
+      component: Layout,
+      meta: { title: "首页" },
       children: [
         {
           path: "",
           name: "dashboard",
           component: () => import("./views/DashboardView.vue"),
+          meta: { title: "仪表盘" },
+        },
+        {
+          path: "tasks",
+          name: "tasks",
+          component: () => import("./views/TasksView.vue"),
+          meta: { title: "下载任务" },
+        },
+        {
+          path: "logs",
+          name: "logs",
+          component: () => import("./views/LogsView.vue"),
+          meta: { title: "任务日志" },
+        },
+        {
+          path: "settings",
+          name: "settings",
+          component: () => import("./views/SettingsView.vue"),
+          meta: { title: "系统设置" },
         },
       ],
     },

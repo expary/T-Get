@@ -13,6 +13,9 @@ import (
 	"t-get/server/internal/config"
 	"t-get/server/internal/middleware"
 	"t-get/server/internal/response"
+	"t-get/server/internal/settings"
+	"t-get/server/internal/task"
+	telegramservice "t-get/server/internal/telegram"
 )
 
 const maxLoginBody = 4 << 10
@@ -32,11 +35,21 @@ type userResponse struct {
 
 type handler struct {
 	auth        *auth.Service
+	tasks       *task.Service
+	settings    *settings.Service
+	telegram    *telegramservice.Manager
 	environment string
 	startedAt   time.Time
 }
 
-func New(cfg config.Config, authService *auth.Service) *gin.Engine {
+type Services struct {
+	Auth     *auth.Service
+	Tasks    *task.Service
+	Settings *settings.Service
+	Telegram *telegramservice.Manager
+}
+
+func New(cfg config.Config, services Services) *gin.Engine {
 	engine := gin.New()
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
@@ -44,14 +57,38 @@ func New(cfg config.Config, authService *auth.Service) *gin.Engine {
 	engine.Use(middleware.RequestLogger(), middleware.Recovery(), middleware.CORS(cfg.CORSOrigin))
 
 	handler := &handler{
-		auth:        authService,
+		auth:        services.Auth,
+		tasks:       services.Tasks,
+		settings:    services.Settings,
+		telegram:    services.Telegram,
 		environment: cfg.Environment,
 		startedAt:   time.Now(),
 	}
 	v1 := engine.Group("/api/v1")
 	v1.GET("/health", handler.health)
 	v1.POST("/auth/login", middleware.LoginRateLimit(5, time.Minute), handler.login)
-	v1.GET("/auth/me", middleware.RequireAuth(handler.auth), handler.me)
+	authorized := v1.Group("")
+	authorized.Use(middleware.RequireAuth(handler.auth))
+	authorized.GET("/auth/me", handler.me)
+	if handler.tasks != nil && handler.settings != nil && handler.telegram != nil {
+		authorized.GET("/dashboard/summary", handler.dashboardSummary)
+		authorized.POST("/tasks", handler.createTask)
+		authorized.GET("/tasks", handler.listTasks)
+		authorized.GET("/tasks/:id", handler.getTask)
+		authorized.GET("/tasks/:id/logs", handler.listTaskLogs)
+		authorized.GET("/tasks/:id/logs/stream", handler.streamTaskLogs)
+		authorized.GET("/settings", handler.getSettings)
+		authorized.GET("/settings/directories", handler.listDirectories)
+		authorized.PUT("/settings", handler.updateSettings)
+		authorized.PUT("/settings/general", handler.updateGeneralSettings)
+		authorized.PUT("/settings/telegram-api", handler.updateTelegramAPI)
+		authorized.GET("/telegram/auth/status", handler.telegramAuthStatus)
+		authorized.POST("/telegram/auth/start", handler.startTelegramAuth)
+		authorized.POST("/telegram/auth/qr/start", handler.startTelegramQRAuth)
+		authorized.POST("/telegram/auth/code", handler.submitTelegramCode)
+		authorized.POST("/telegram/auth/password", handler.submitTelegramPassword)
+		authorized.POST("/telegram/auth/logout", handler.logoutTelegram)
+	}
 
 	engine.NoRoute(func(c *gin.Context) {
 		response.Error(c, http.StatusNotFound, "接口不存在")
@@ -80,9 +117,11 @@ func (h *handler) health(c *gin.Context) {
 }
 
 func (h *handler) login(c *gin.Context) {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxLoginBody)
 	var request loginRequest
-	if err := c.ShouldBindJSON(&request); err != nil || strings.TrimSpace(request.Username) == "" {
+	if !bindJSON(c, maxLoginBody, &request, "请求参数无效") {
+		return
+	}
+	if strings.TrimSpace(request.Username) == "" {
 		response.Error(c, http.StatusBadRequest, "请求参数无效")
 		return
 	}
@@ -107,6 +146,20 @@ func (h *handler) login(c *gin.Context) {
 		"expiresAt": expiresAt.Format(time.RFC3339),
 		"user":      adminUser(user),
 	})
+}
+
+func bindJSON(c *gin.Context, maxBytes int64, value any, invalidMessage string) bool {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBytes)
+	if err := c.ShouldBindJSON(value); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			response.Error(c, http.StatusRequestEntityTooLarge, "请求体过大")
+		} else {
+			response.Error(c, http.StatusBadRequest, invalidMessage)
+		}
+		return false
+	}
+	return true
 }
 
 func (*handler) me(c *gin.Context) {

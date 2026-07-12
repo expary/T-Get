@@ -1,9 +1,16 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
-import ElementPlus from "element-plus";
-import "element-plus/dist/index.css";
 import "./styles.css";
 import App from "./App.vue";
 import router from "./router";
 
-createApp(App).use(createPinia()).use(router).use(ElementPlus).mount("#app");
+async function bootstrap(): Promise<void> {
+  const app = createApp(App);
+
+  app.use(createPinia());
+  app.use(router);
+  await router.isReady();
+  app.mount("#app");
+}
+
+void bootstrap();

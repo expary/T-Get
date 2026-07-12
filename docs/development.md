@@ -17,7 +17,7 @@
 | Node.js | 20.19 |
 | npm | 10 |
 
-SQLite 嵌入后端，不需要 MySQL 或独立数据库服务。当前 SQLite 驱动使用 CGO，本地 Go 环境需要可用的 C 编译器。
+SQLite 嵌入后端，不需要 MySQL 或独立数据库服务。当前 SQLite 驱动使用 CGO，本地 Go 环境需要可用的 C 编译器。Telegram 功能需要用户自己的 API ID、API Hash 和账号；这些值只在管理端设置，不写入源码或环境示例。
 
 ## 3. 启动项目
 
@@ -50,6 +50,8 @@ VITE_API_PROXY_TARGET=http://127.0.0.1:8081 npm run dev
 
 首次启动会创建 `server/data/t-get.db`，并写入开发账号 `admin` / `admin123`。账号环境变量只用于空库初始化，重启不会覆盖数据库中的密码。
 
+登录管理端后，在“系统设置”分别保存下载/代理和 Telegram API ID/Hash。随后可在“Telegram 登录”中扫码登录，或输入带国家区号的手机号并提交验证码；账号启用二步验证时再提交密码。gotd session 保存为数据库同目录的 `telegram.session`；没有 session 时重启不会自动发起登录。
+
 ## 4. 环境变量
 
 项目不加载 `.env` 文件，开发时通过 shell 或运行环境注入变量。
@@ -79,18 +81,27 @@ server/
     ├── database/           # SQLite 连接与 schema 版本
     ├── middleware/         # 日志、恢复、CORS、限流、鉴权
     ├── response/           # 统一 API 响应
-    └── router/             # 路由与 HTTP handler
+    ├── router/             # 路由与 HTTP handler
+    ├── settings/           # 本地运行设置
+    ├── task/               # SQLite 任务队列与 SSE 日志
+    └── telegram/           # gotd 登录、消息视频、范围文件下载和历史导出兼容
 
 web/src/
-├── api.ts                  # 当前 API 类型、请求和拦截器
-├── layout/                 # 管理端布局
+├── components/Application/ # Naive UI 全局 Provider
+├── config/                 # 管理端站点配置
+├── layout/                 # 模板 Layout 与布局组件
 ├── stores/                 # Pinia 共享状态
-├── views/                  # 路由页面
+├── views/                  # T-Get 路由页面
+├── api.ts                  # API 类型、请求和拦截器
+├── App.vue                 # 根配置与主题
+├── main.ts                 # 应用启动入口
 ├── router.ts               # 路由与守卫
 └── styles.css              # 全局变量和基础样式
 ```
 
 文件增长到难以浏览或出现第二个清晰业务模块时再按领域拆目录，不为“以后可能需要”提前分层。
+
+运行时文件默认位于 `server/data/`：SQLite 数据库、WAL/SHM、`telegram.session` 和默认 `downloads/`。它们均不得提交 Git；下载目录可在设置页改为绝对路径。
 
 ## 6. 变更流程
 
@@ -130,6 +141,8 @@ git diff --check
 ```
 
 涉及页面流程时还必须在真实浏览器中验证加载、成功、失败、鉴权跳转和控制台错误。当前产品只支持宽度不小于 `1024px` 的桌面端。
+
+自动测试不得依赖 Telegram 外网或真实验证码。真实账号联调只验证用户主动提供的凭据，不把 API Hash、验证码、二步密码或 session 内容写入测试输出。
 
 当前仓库尚未实现前端嵌入流水线；普通 `npm run build` 与 `go build` 仍是两个独立步骤。进入发布阶段后，必须先按 [distribution.md](distribution.md) 建立一个可重复的根构建入口，再宣称产物是单文件。
 

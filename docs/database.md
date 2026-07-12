@@ -12,20 +12,21 @@
 
 ## 2. Schema 版本
 
-SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `1`。
+SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `4`。
 
 启动时必须遵循以下流程：
 
 1. 读取 `user_version`。
-2. 版本 `0` 时在事务内执行初始 schema，并写入版本 `1`。
-3. 版本等于程序支持版本时继续启动。
-4. 未识别版本必须拒绝启动，禁止猜测或静默降级。
+2. 按 `v1`、`v2`、`v3`、`v4` 顺序逐个在独立事务中执行缺失迁移。
+3. 每步完成后在同一事务中写入对应 `user_version`。
+4. 版本等于程序支持版本时继续启动。
+5. 高于当前版本或缺少迁移步骤时拒绝启动，禁止猜测或静默降级。
 
 从 v2 开始必须增加显式、顺序执行的升级步骤，不能只改写 v1 schema 并假设已有数据库会自动变化。每次迁移必须在同一事务中完成，测试空库初始化和上一版本升级，并同步更新本文档。
 
 ## 3. 当前数据模型
 
-系统表使用 `sys_` 前缀，字段使用小写 snake_case。v1 只有 `sys_user`：
+字段使用小写 snake_case。v1 的 `sys_user`：
 
 | 字段 | SQLite 类型 | 约束 | 用途 |
 | --- | --- | --- | --- |
@@ -38,6 +39,51 @@ SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `1
 | `update_time` | `TEXT` | 非空、默认 UTC 当前时间 | 更新时间，更新语句必须显式维护 |
 
 数据库约束负责最终完整性，应用校验负责提供清晰错误。不要只依赖其中一层。
+
+v2 增加以下表：
+
+### `download_task`
+
+| 字段 | 用途 |
+| --- | --- |
+| `source_url` | 原始 Telegram 链接，最长 4096 字符 |
+| `task_type` | `video` 或 `chat_export` |
+| `status` | `pending/running/succeeded/failed/cancelled` |
+| `progress` | `0-100` 整数进度 |
+| `bytes_downloaded` / `total_bytes` | 当前写入字节与已知总字节 |
+| `download_speed_bytes` | 当前每秒字节数，任务终止时归零 |
+| `output_path` | 成功产物路径；单视频为文件，媒体组或范围任务为任务目录 |
+| `error_message` | 已脱敏的失败原因，最长 2000 字符 |
+| `created_at` / `updated_at` | UTC 时间 |
+
+`chat_export` 仅为历史任务兼容保留，新任务固定写入 `video`。v3 为 `download_task` 增加 `detect_grouped_media`，使用受 `0/1` CHECK 约束的非空整数，默认 `0`。
+
+v4 为 `download_task` 增加：
+
+| 字段 | 约束与用途 |
+| --- | --- |
+| `source_mode` | `messages/chat`，默认 `messages` |
+| `range_type` | 空字符串、`time` 或 `message_id`，默认空字符串 |
+| `range_start` / `range_end` | 非负整数；`chat` 任务保存 Unix 秒或消息 ID 闭区间 |
+| `include_discussion` | `0/1`，默认 `0` |
+
+v4 的数据库 CHECK 负责单字段范围，`chat` 模式的起止顺序和字段组合由服务层校验。历史任务迁移后统一为 `source_mode=messages`、空范围、`include_discussion=0`，原 `task_type` 和其他字段保持不变。
+
+索引只覆盖当前查询：`(status, id)` 用于队列领取，`(created_at DESC, id DESC)` 用于任务列表。
+
+### `task_log`
+
+日志通过外键关联任务并使用 `ON DELETE CASCADE`。`level` 只允许 `debug/info/warn/error`，`message` 最长 4000 字符；`(task_id, id)` 支持历史回放与 SSE 断线续读。
+
+### `app_setting`
+
+使用 `setting_key` / `setting_value` 存放少量本地设置，当前键为 `download_dir`、`proxy_url`、`download_concurrency`、`download_speed_limit`、`telegram_api_id`、`telegram_api_hash` 和 `telegram_phone`；新增设置键不需要修改表结构。
+
+- `download_concurrency` 保存十进制整数 `1..8`，键不存在时默认 `1`。
+- `download_speed_limit` 保存 bytes/s 的十进制整数，`0` 表示不限速，最大 `1073741824`（1 GiB/s）；该值限制单个消息视频或范围文件任务，历史聊天 JSON 导出不受限。
+- 亮色/暗色主题属于浏览器本地偏好，保存到 `localStorage`，不写入 SQLite。
+
+API Hash 不得通过接口回显或写入日志。数据库文件本身含敏感 session 配置，备份必须按密钥材料保护；当前不做无密钥来源的伪加密。
 
 ## 4. 管理员初始化
 
@@ -73,8 +119,10 @@ SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `1
 
 数据库测试使用 `t.TempDir()` 下的独立文件库，覆盖：
 
-- v1 schema 和 `user_version` 初始化；
+- 空库按顺序初始化至 v4，已有 v1/v2/v3 数据和历史任务无损升级，旧任务默认 `detect_grouped_media=0`、`source_mode=messages`、空范围且不抓取讨论组；
 - seed 幂等与密码非明文；
+- 任务状态、进度、日志回放和重启恢复；
+- 设置更新时 API Hash 留空保留且响应不回显；
 - 正确、错误登录；
 - 禁用用户使现有 token 失效；
 - 数据库故障返回 500，健康检查返回 503。

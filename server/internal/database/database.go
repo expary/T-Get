@@ -14,10 +14,19 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const schemaVersion = 1
+const schemaVersion = 4
 
 //go:embed schema.sql
 var initialSchema string
+
+//go:embed migration_v2.sql
+var migrationV2 string
+
+//go:embed migration_v3.sql
+var migrationV3 string
+
+//go:embed migration_v4.sql
+var migrationV4 string
 
 func Open(path string) (*sql.DB, error) {
 	path = strings.TrimSpace(path)
@@ -64,22 +73,42 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("read schema version: %w", err)
 	}
-	if version == schemaVersion {
-		return nil
-	}
-	if version != 0 {
+	if version < 0 || version > schemaVersion {
 		return fmt.Errorf("unsupported database schema version %d", version)
 	}
+	for version < schemaVersion {
+		var statements string
+		nextVersion := version + 1
+		switch nextVersion {
+		case 1:
+			statements = initialSchema
+		case 2:
+			statements = migrationV2
+		case 3:
+			statements = migrationV3
+		case 4:
+			statements = migrationV4
+		default:
+			return fmt.Errorf("missing database migration to version %d", nextVersion)
+		}
+		if err := applyMigration(ctx, db, statements, nextVersion); err != nil {
+			return fmt.Errorf("migrate database to version %d: %w", nextVersion, err)
+		}
+		version = nextVersion
+	}
+	return nil
+}
 
+func applyMigration(ctx context.Context, db *sql.DB, statements string, version int) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin schema migration: %w", err)
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, initialSchema); err != nil {
-		return fmt.Errorf("create schema: %w", err)
+	if _, err := tx.ExecContext(ctx, statements); err != nil {
+		return fmt.Errorf("apply schema: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 1"); err != nil {
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
 		return fmt.Errorf("write schema version: %w", err)
 	}
 	if err := tx.Commit(); err != nil {

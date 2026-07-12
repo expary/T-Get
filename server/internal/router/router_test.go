@@ -40,14 +40,14 @@ func TestIntegration(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(id), MIN(password_hash) FROM sys_user").Scan(&count, &passwordHash); err != nil {
 		t.Fatalf("read seeded admin: %v", err)
 	}
-	if version != 1 || count != 1 || passwordHash == "admin123" || !strings.HasPrefix(passwordHash, "$2") {
+	if version != 4 || count != 1 || passwordHash == "admin123" || !strings.HasPrefix(passwordHash, "$2") {
 		t.Fatalf("unexpected database seed: version=%d count=%d hash=%q", version, count, passwordHash)
 	}
 
 	engine := router.New(config.Config{
 		Environment: "test",
 		CORSOrigin:  "http://localhost:5173",
-	}, authService)
+	}, router.Services{Auth: authService})
 
 	t.Run("health", func(t *testing.T) {
 		recorder := request(t, engine, http.MethodGet, "/api/v1/health", nil, "")

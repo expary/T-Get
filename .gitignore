@@ -13,4 +13,5 @@ web/coverage/
 
 server/bin/
 server/data/
+telegram.session
 coverage.out
