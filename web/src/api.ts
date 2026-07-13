@@ -43,7 +43,7 @@ export interface DashboardSummary {
   downloadSpeedBytes: number;
 }
 
-export type TaskType = "video" | "chat_export";
+export type TaskType = "download" | "forward" | "video" | "chat_export";
 export type TaskStatus = "pending" | "running" | "succeeded" | "failed" | "cancelled";
 export type TaskMode = "messages" | "chat";
 export type TaskRangeType = "time" | "message_id";
@@ -58,6 +58,10 @@ export interface Task {
   rangeStart: number;
   rangeEnd: number;
   includeDiscussion: boolean;
+  targetUrl: string;
+  silent: boolean;
+  dropAuthor: boolean;
+  dropMediaCaptions: boolean;
   status: TaskStatus;
   progress: number;
   bytesDownloaded: number;
@@ -76,12 +80,14 @@ export interface TaskPage {
 }
 
 export interface CreateMessagesTaskInput {
+  type: "download";
   mode: "messages";
   sourceUrls: string[];
   detectGroupedMedia: boolean;
 }
 
 export interface CreateChatTaskInput {
+  type: "download";
   mode: "chat";
   sourceUrl: string;
   rangeType: TaskRangeType;
@@ -90,7 +96,21 @@ export interface CreateChatTaskInput {
   includeDiscussion: boolean;
 }
 
-export type CreateTaskInput = CreateMessagesTaskInput | CreateChatTaskInput;
+export interface CreateForwardTaskInput {
+  type: "forward";
+  mode: "messages";
+  sourceUrls: string[];
+  targetUrl: string;
+  detectGroupedMedia: boolean;
+  silent: boolean;
+  dropAuthor: boolean;
+  dropMediaCaptions: boolean;
+}
+
+export type CreateTaskInput =
+  | CreateMessagesTaskInput
+  | CreateChatTaskInput
+  | CreateForwardTaskInput;
 
 export type TaskLogLevel = "debug" | "info" | "warn" | "error";
 

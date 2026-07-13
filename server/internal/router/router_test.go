@@ -40,7 +40,7 @@ func TestIntegration(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(id), MIN(password_hash) FROM sys_user").Scan(&count, &passwordHash); err != nil {
 		t.Fatalf("read seeded admin: %v", err)
 	}
-	if version != 4 || count != 1 || passwordHash == "admin123" || !strings.HasPrefix(passwordHash, "$2") {
+	if version != 5 || count != 1 || passwordHash == "admin123" || !strings.HasPrefix(passwordHash, "$2") {
 		t.Fatalf("unexpected database seed: version=%d count=%d hash=%q", version, count, passwordHash)
 	}
 

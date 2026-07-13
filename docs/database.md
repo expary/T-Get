@@ -12,12 +12,12 @@
 
 ## 2. Schema 版本
 
-SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `4`。
+SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `5`。
 
 启动时必须遵循以下流程：
 
 1. 读取 `user_version`。
-2. 按 `v1`、`v2`、`v3`、`v4` 顺序逐个在独立事务中执行缺失迁移。
+2. 按 `v1`、`v2`、`v3`、`v4`、`v5` 顺序逐个在独立事务中执行缺失迁移。
 3. 每步完成后在同一事务中写入对应 `user_version`。
 4. 版本等于程序支持版本时继续启动。
 5. 高于当前版本或缺少迁移步骤时拒绝启动，禁止猜测或静默降级。
@@ -40,23 +40,23 @@ SQLite 原生 `PRAGMA user_version` 是 schema 版本来源，当前版本为 `4
 
 数据库约束负责最终完整性，应用校验负责提供清晰错误。不要只依赖其中一层。
 
-v2 增加以下表：
+v2 首次增加以下表；表格描述当前 v5 结构中的公共字段：
 
 ### `download_task`
 
 | 字段 | 用途 |
 | --- | --- |
 | `source_url` | 原始 Telegram 链接，最长 4096 字符 |
-| `task_type` | `video` 或 `chat_export` |
+| `task_type` | `download`、`forward`，以及兼容历史数据的 `video`、`chat_export` |
 | `status` | `pending/running/succeeded/failed/cancelled` |
 | `progress` | `0-100` 整数进度 |
 | `bytes_downloaded` / `total_bytes` | 当前写入字节与已知总字节 |
 | `download_speed_bytes` | 当前每秒字节数，任务终止时归零 |
-| `output_path` | 成功产物路径；单视频为文件，媒体组或范围任务为任务目录 |
+| `output_path` | 成功产物路径；单文件为文件，媒体组或范围下载为任务目录，转发任务为空 |
 | `error_message` | 已脱敏的失败原因，最长 2000 字符 |
 | `created_at` / `updated_at` | UTC 时间 |
 
-`chat_export` 仅为历史任务兼容保留，新任务固定写入 `video`。v3 为 `download_task` 增加 `detect_grouped_media`，使用受 `0/1` CHECK 约束的非空整数，默认 `0`。
+v2 的任务类型是 `video` 和 `chat_export`；它们现仅为历史任务兼容保留，新任务写入 `download` 或 `forward`。v3 为 `download_task` 增加 `detect_grouped_media`，使用受 `0/1` CHECK 约束的非空整数，默认 `0`。
 
 v4 为 `download_task` 增加：
 
@@ -69,6 +69,17 @@ v4 为 `download_task` 增加：
 
 v4 的数据库 CHECK 负责单字段范围，`chat` 模式的起止顺序和字段组合由服务层校验。历史任务迁移后统一为 `source_mode=messages`、空范围、`include_discussion=0`，原 `task_type` 和其他字段保持不变。
 
+v5 重建 `download_task` 和关联日志表，保留原主键、日志外键关系与历史数据，并增加：
+
+| 字段 | 约束与用途 |
+| --- | --- |
+| `target_url` | 转发目标，最长 4096 字符；非转发任务必须为空 |
+| `forward_silent` | `0/1`，静默转发，默认 `0` |
+| `forward_drop_author` | `0/1`，隐藏原作者，默认 `0` |
+| `forward_drop_media_captions` | `0/1`，移除媒体说明，默认 `0` |
+
+v5 将 `task_type` 扩展为 `download/forward/video/chat_export`。`forward` 必须使用 `source_mode=messages`、非空 `target_url`、空范围且不抓取讨论区；非转发任务的目标和三个转发选项必须保持空值或 `0`。`forward_drop_author` 与 `forward_drop_media_captions` 是独立字段，数据库不强制联动。链接格式、来源消息必须带 ID、目标不得带消息 ID 及范围起止顺序仍由路由和服务层校验。
+
 索引只覆盖当前查询：`(status, id)` 用于队列领取，`(created_at DESC, id DESC)` 用于任务列表。
 
 ### `task_log`
@@ -80,7 +91,7 @@ v4 的数据库 CHECK 负责单字段范围，`chat` 模式的起止顺序和字
 使用 `setting_key` / `setting_value` 存放少量本地设置，当前键为 `download_dir`、`proxy_url`、`download_concurrency`、`download_speed_limit`、`telegram_api_id`、`telegram_api_hash` 和 `telegram_phone`；新增设置键不需要修改表结构。
 
 - `download_concurrency` 保存十进制整数 `1..8`，键不存在时默认 `1`。
-- `download_speed_limit` 保存 bytes/s 的十进制整数，`0` 表示不限速，最大 `1073741824`（1 GiB/s）；该值限制单个消息视频或范围文件任务，历史聊天 JSON 导出不受限。
+- `download_speed_limit` 保存 bytes/s 的十进制整数，`0` 表示不限速，最大 `1073741824`（1 GiB/s）；该值限制单个消息直链或范围下载任务，转发和历史聊天 JSON 导出不受限。
 - 亮色/暗色主题属于浏览器本地偏好，保存到 `localStorage`，不写入 SQLite。
 
 API Hash 不得通过接口回显或写入日志。数据库文件本身含敏感 session 配置，备份必须按密钥材料保护；当前不做无密钥来源的伪加密。
@@ -108,7 +119,7 @@ API Hash 不得通过接口回显或写入日志。数据库文件本身含敏�
 
 ## 6. 时间与删除
 
-- API 时间使用 RFC 3339，数据库当前时间字段由 SQLite 以 UTC 写入。
+- 资源时间戳使用 RFC 3339；Telegram 时间范围使用 Unix 秒。数据库当前时间字段由 SQLite 以 UTC 写入。
 - 更新记录时必须同时设置 `update_time = CURRENT_TIMESTAMP`。
 - 当前没有删除用户的需求，不预建软删除协议。
 - 需要删除能力时先定义恢复、唯一键复用和关联数据策略，再选择软删除或物理删除。
@@ -119,7 +130,8 @@ API Hash 不得通过接口回显或写入日志。数据库文件本身含敏�
 
 数据库测试使用 `t.TempDir()` 下的独立文件库，覆盖：
 
-- 空库按顺序初始化至 v4，已有 v1/v2/v3 数据和历史任务无损升级，旧任务默认 `detect_grouped_media=0`、`source_mode=messages`、空范围且不抓取讨论组；
+- 空库按顺序初始化至 v5，已有 v1/v2/v3/v4 数据和历史任务无损升级；旧任务保留原 `task_type`，新增转发字段为空或 `0`；
+- v5 拒绝缺少目标的转发任务，并允许隐藏原作者与移除媒体说明独立取值；
 - seed 幂等与密码非明文；
 - 任务状态、进度、日志回放和重启恢复；
 - 设置更新时 API Hash 留空保留且响应不回显；

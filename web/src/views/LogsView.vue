@@ -64,7 +64,7 @@ const taskStatusMeta: Record<
   { label: string; type: "success" | "warning" | "error" | "info" }
 > = {
   pending: { label: "等待中", type: "info" },
-  running: { label: "下载中", type: "warning" },
+  running: { label: "进行中", type: "warning" },
   succeeded: { label: "已成功", type: "success" },
   failed: { label: "失败", type: "error" },
   cancelled: { label: "已取消", type: "info" },
@@ -74,9 +74,9 @@ const taskStatusOptions: ReadonlyArray<{
   label: string;
   empty: string;
 }> = [
-  { value: "running", label: "正在下载", empty: "暂无正在下载的任务" },
-  { value: "pending", label: "等待下载", empty: "暂无等待下载的任务" },
-  { value: "succeeded", label: "已完成下载", empty: "暂无已完成的任务" },
+  { value: "running", label: "进行中", empty: "暂无进行中的任务" },
+  { value: "pending", label: "等待中", empty: "暂无等待中的任务" },
+  { value: "succeeded", label: "已完成", empty: "暂无已完成的任务" },
   { value: "failed", label: "错误", empty: "暂无错误任务" },
 ];
 const visibleTasks = computed(() =>
@@ -92,9 +92,15 @@ const activeStatusOption = computed(
     taskStatusOptions.find((option) => option.value === activeStatus.value) ??
     taskStatusOptions[0],
 );
+function taskActionLabel(task: Task): string {
+  if (task.type === "forward") return "转发";
+  if (task.type === "chat_export") return "聊天导出";
+  return "下载";
+}
+
 const taskOptions = computed(() =>
   visibleTasks.value.map((task) => ({
-    label: `#${task.id} · ${task.sourceUrl}`,
+    label: `#${task.id} · ${taskActionLabel(task)} · ${task.sourceUrl}${task.targetUrl ? ` → ${task.targetUrl}` : ""}`,
     value: task.id,
   })),
 );
@@ -133,33 +139,64 @@ function logLevel(log: TaskLog): string {
   return log.level.toUpperCase();
 }
 
+function targetHref(target: string): string {
+  const value = target.trim();
+  return value.startsWith("https://") ? value : `https://t.me/${value.replace(/^@/, "")}`;
+}
+
 const columns: DataTableColumns<Task> = [
   { title: "ID", key: "id", width: 72 },
   {
-    title: "来源",
+    title: "来源 / 目标",
     key: "sourceUrl",
     minWidth: 300,
     ellipsis: { tooltip: true },
     render: (row) =>
-      h(
-        NText,
-        {
-          type: "primary",
-          tag: "a",
-          href: row.sourceUrl,
-          target: "_blank",
-          rel: "noopener noreferrer",
-        },
-        { default: () => row.sourceUrl },
-      ),
+      h("div", { class: "task-source" }, [
+        h("div", { class: "task-source__line" }, [
+          h(
+            NText,
+            {
+              type: "primary",
+              tag: "a",
+              href: row.sourceUrl,
+              target: "_blank",
+              rel: "noopener noreferrer",
+            },
+            { default: () => row.sourceUrl },
+          ),
+        ]),
+        row.targetUrl
+          ? h("div", { class: "task-source__line task-source__target" }, [
+              h("span", null, "→ "),
+              h(
+                NText,
+                {
+                  depth: 3,
+                  tag: "a",
+                  href: targetHref(row.targetUrl),
+                  target: "_blank",
+                  rel: "noopener noreferrer",
+                },
+                { default: () => row.targetUrl },
+              ),
+            ])
+          : null,
+      ]),
   },
   {
     title: "范围",
     key: "rangeType",
     width: 160,
     render: (row) => {
-      const label =
-        row.mode === "chat"
+      const isForward = row.type === "forward";
+      const label = row.type === "chat_export"
+        ? "聊天导出"
+        : isForward
+        ? row.detectGroupedMedia
+          ? "转发 · 媒体组"
+          : "文件转发"
+        : row.mode === "chat"
           ? row.rangeType === "time"
             ? "时间范围"
             : "ID 范围"
@@ -174,7 +211,11 @@ const columns: DataTableColumns<Task> = [
             : `消息 ${row.rangeStart} 至 ${row.rangeEnd}`;
       const tag = h(
         NTag,
-        { size: "small", bordered: false, type: row.mode === "chat" ? "info" : "success" },
+        {
+          size: "small",
+          bordered: false,
+          type: isForward ? "warning" : row.mode === "chat" ? "info" : "success",
+        },
         { default: () => label },
       );
       return detail
@@ -215,10 +256,10 @@ const columns: DataTableColumns<Task> = [
       }),
   },
   {
-    title: "已下载",
+    title: "数据量",
     key: "bytesDownloaded",
     width: 120,
-    render: (row) => formatBytes(row.bytesDownloaded),
+    render: (row) => (row.type === "forward" ? "-" : formatBytes(row.bytesDownloaded)),
   },
   {
     title: "创建时间",
@@ -533,7 +574,7 @@ onUnmounted(() => {
           :scroll-x="1156"
           table-layout="fixed"
         >
-          <template #empty><NEmpty description="暂无下载任务" /></template>
+          <template #empty><NEmpty description="暂无任务" /></template>
         </NDataTable>
 
         <NPagination
@@ -676,6 +717,21 @@ onUnmounted(() => {
 .tasks-list__pagination {
   margin-top: 16px;
   justify-content: flex-end;
+}
+
+.task-source {
+  min-width: 0;
+}
+
+.task-source__line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-source__target {
+  margin-top: 3px;
+  opacity: 0.85;
 }
 
 .logs-panel__title {

@@ -23,15 +23,19 @@ const (
 )
 
 type createTaskRequest struct {
-	Mode               task.Mode      `json:"mode"`
-	SourceURLs         []string       `json:"sourceUrls"`
-	SourceURL          string         `json:"sourceUrl"`
-	DetectGroupedMedia bool           `json:"detectGroupedMedia"`
-	RangeType          task.RangeType `json:"rangeType"`
-	RangeStart         int64          `json:"rangeStart"`
-	RangeEnd           int64          `json:"rangeEnd"`
-	IncludeDiscussion  bool           `json:"includeDiscussion"`
-	Type               task.Type      `json:"type"`
+	Mode                     task.Mode      `json:"mode"`
+	SourceURLs               []string       `json:"sourceUrls"`
+	SourceURL                string         `json:"sourceUrl"`
+	DetectGroupedMedia       bool           `json:"detectGroupedMedia"`
+	RangeType                task.RangeType `json:"rangeType"`
+	RangeStart               int64          `json:"rangeStart"`
+	RangeEnd                 int64          `json:"rangeEnd"`
+	IncludeDiscussion        bool           `json:"includeDiscussion"`
+	TargetURL                string         `json:"targetUrl"`
+	ForwardSilent            bool           `json:"silent"`
+	ForwardDropAuthor        bool           `json:"dropAuthor"`
+	ForwardDropMediaCaptions bool           `json:"dropMediaCaptions"`
+	Type                     task.Type      `json:"type"`
 }
 
 func (h *handler) dashboardSummary(c *gin.Context) {
@@ -49,8 +53,12 @@ func (h *handler) createTask(c *gin.Context) {
 	if !bindJSON(c, maxTaskJSONBody, &request, "请求参数无效") {
 		return
 	}
-	if request.Type != "" {
-		response.Error(c, http.StatusBadRequest, "任务类型参数已停用")
+	request.Type = task.Type(strings.TrimSpace(string(request.Type)))
+	if request.Type == "" {
+		request.Type = task.TypeDownload
+	}
+	if request.Type != task.TypeDownload && request.Type != task.TypeForward {
+		response.Error(c, http.StatusBadRequest, "任务类型无效")
 		return
 	}
 	request.Mode = task.Mode(strings.TrimSpace(string(request.Mode)))
@@ -58,7 +66,8 @@ func (h *handler) createTask(c *gin.Context) {
 		request.Mode = task.ModeMessages
 	}
 	if request.Mode == task.ModeChat {
-		if len(request.SourceURLs) != 0 || request.DetectGroupedMedia {
+		if request.Type != task.TypeDownload || len(request.SourceURLs) != 0 || request.DetectGroupedMedia ||
+			strings.TrimSpace(request.TargetURL) != "" || request.ForwardSilent || request.ForwardDropAuthor || request.ForwardDropMediaCaptions {
 			response.Error(c, http.StatusBadRequest, "群组或频道任务参数无效")
 			return
 		}
@@ -70,7 +79,7 @@ func (h *handler) createTask(c *gin.Context) {
 		}
 		created, err := h.tasks.CreateMany(c.Request.Context(), []task.CreateInput{{
 			SourceURL:         sourceURL,
-			Type:              task.TypeVideo,
+			Type:              task.TypeDownload,
 			Mode:              task.ModeChat,
 			RangeType:         request.RangeType,
 			RangeStart:        request.RangeStart,
@@ -86,6 +95,16 @@ func (h *handler) createTask(c *gin.Context) {
 	}
 	if request.Mode != task.ModeMessages || strings.TrimSpace(request.SourceURL) != "" || request.RangeType != "" || request.RangeStart != 0 || request.RangeEnd != 0 || request.IncludeDiscussion {
 		response.Error(c, http.StatusBadRequest, "任务模式参数无效")
+		return
+	}
+	targetURL := strings.TrimSpace(request.TargetURL)
+	if request.Type == task.TypeForward {
+		if _, err := telegramservice.ParseTarget(targetURL); err != nil {
+			response.Error(c, http.StatusBadRequest, "请输入目标群组、频道或用户名")
+			return
+		}
+	} else if targetURL != "" || request.ForwardSilent || request.ForwardDropAuthor || request.ForwardDropMediaCaptions {
+		response.Error(c, http.StatusBadRequest, "下载任务不能包含转发参数")
 		return
 	}
 	inputs := make([]task.CreateInput, 0, len(request.SourceURLs))
@@ -109,10 +128,14 @@ func (h *handler) createTask(c *gin.Context) {
 			return
 		}
 		inputs = append(inputs, task.CreateInput{
-			SourceURL:          sourceURL,
-			Type:               task.TypeVideo,
-			Mode:               task.ModeMessages,
-			DetectGroupedMedia: request.DetectGroupedMedia,
+			SourceURL:                sourceURL,
+			Type:                     request.Type,
+			Mode:                     task.ModeMessages,
+			DetectGroupedMedia:       request.DetectGroupedMedia,
+			TargetURL:                targetURL,
+			ForwardSilent:            request.ForwardSilent,
+			ForwardDropAuthor:        request.ForwardDropAuthor,
+			ForwardDropMediaCaptions: request.ForwardDropMediaCaptions,
 		})
 	}
 	if len(inputs) == 0 {
@@ -318,8 +341,9 @@ func handleTaskError(c *gin.Context, err error) {
 	case errors.Is(err, task.ErrNotFound):
 		response.Error(c, http.StatusNotFound, "任务不存在")
 	case errors.Is(err, task.ErrInvalidType), errors.Is(err, task.ErrInvalidStatus),
-		errors.Is(err, task.ErrInvalidSourceURL), errors.Is(err, task.ErrInvalidMode),
-		errors.Is(err, task.ErrInvalidRange), errors.Is(err, task.ErrInvalidPage):
+		errors.Is(err, task.ErrInvalidSourceURL), errors.Is(err, task.ErrInvalidTargetURL),
+		errors.Is(err, task.ErrInvalidMode), errors.Is(err, task.ErrInvalidRange),
+		errors.Is(err, task.ErrInvalidForward), errors.Is(err, task.ErrInvalidPage):
 		response.Error(c, http.StatusBadRequest, "请求参数无效")
 	default:
 		slog.Error("task request", "error", err)

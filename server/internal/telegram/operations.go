@@ -3,6 +3,7 @@ package telegram
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	gotdcrypto "github.com/gotd/td/crypto"
 	"github.com/gotd/td/telegram/downloader"
 	messagepeer "github.com/gotd/td/telegram/message/peer"
 	"github.com/gotd/td/telegram/peers"
@@ -29,9 +31,9 @@ import (
 var (
 	ErrPeerNotFound     = errors.New("Telegram chat was not found in this account")
 	ErrMessageNotFound  = errors.New("Telegram message was not found")
-	ErrVideoNotFound    = errors.New("Telegram message does not contain a video")
-	ErrFileNotFound     = errors.New("Telegram range does not contain a file")
+	ErrFileNotFound     = errors.New("Telegram message does not contain a file")
 	ErrProtectedContent = errors.New("Telegram message content is protected")
+	ErrForwardForbidden = errors.New("Telegram destination does not allow forwarding")
 )
 
 const maxGroupedMediaMessages = 10
@@ -52,7 +54,7 @@ type downloadItem struct {
 	prefix    string
 }
 
-func (m *Manager) DownloadVideo(
+func (m *Manager) DownloadFiles(
 	ctx context.Context,
 	taskID int64,
 	sourceURL string,
@@ -89,29 +91,17 @@ func (m *Manager) DownloadVideo(
 		}
 	}
 
-	items := make([]downloadItem, 0, len(downloadMessages))
-	for _, current := range downloadMessages {
-		if current.Noforwards {
-			return "", ErrProtectedContent
-		}
-		element := messages.Elem{Msg: current, Peer: inputPeer}
-		document, ok := element.Document()
-		if !ok || !strings.HasPrefix(strings.ToLower(document.MimeType), "video/") {
-			continue
-		}
-		file, ok := element.File()
-		if !ok {
-			continue
-		}
-		items = append(items, downloadItem{messageID: current.ID, file: file, size: document.Size})
+	items, err := linkedFileItems(downloadMessages, inputPeer)
+	if err != nil {
+		return "", err
 	}
 	if len(items) == 0 {
-		return "", ErrVideoNotFound
+		return "", ErrFileNotFound
 	}
 
-	directory := filepath.Join(filepath.Clean(downloadDir), "videos")
+	directory := filepath.Join(filepath.Clean(downloadDir), "files")
 	if err := os.MkdirAll(directory, 0o700); err != nil {
-		return "", fmt.Errorf("create video directory: %w", err)
+		return "", fmt.Errorf("create file directory: %w", err)
 	}
 	targetDirectory := directory
 	groupDownload := len(items) > 1
@@ -122,7 +112,7 @@ func (m *Manager) DownloadVideo(
 		groupName := fmt.Sprintf("%s_task_%d_album_%d", linkName(link), taskID, groupID)
 		targetDirectory, err = os.MkdirTemp(directory, "."+groupName+"_*.part")
 		if err != nil {
-			return "", fmt.Errorf("create video group directory: %w", err)
+			return "", fmt.Errorf("create file group directory: %w", err)
 		}
 		groupOutputPath = filepath.Join(directory, groupName)
 		defer func() {
@@ -132,18 +122,15 @@ func (m *Manager) DownloadVideo(
 		}()
 	}
 
-	totalBytes := int64(0)
-	for _, item := range items {
-		totalBytes += item.size
-	}
-	if err := writeLog(log, "info", fmt.Sprintf("开始下载 Telegram 视频，共 %d 个文件", len(items))); err != nil {
+	totalBytes := knownTotalSize(items)
+	if err := writeLog(log, "info", fmt.Sprintf("开始下载 Telegram 文件，共 %d 个", len(items))); err != nil {
 		return "", err
 	}
 
 	var downloadedBytes int64
 	var outputPath string
 	for index, item := range items {
-		filename := fmt.Sprintf("%s_%d_%s", linkName(link), item.messageID, safeFilename(item.file.Name))
+		filename := fmt.Sprintf("%s_task_%d_%d_%s", linkName(link), taskID, item.messageID, safeFilename(item.file.Name))
 		finalPath := filepath.Join(targetDirectory, filename)
 		if !groupDownload {
 			finalPath, err = availablePath(finalPath)
@@ -154,7 +141,7 @@ func (m *Manager) DownloadVideo(
 		if err := writeLog(log, "info", fmt.Sprintf("正在下载 %d/%d：%s", index+1, len(items), safeFilename(item.file.Name))); err != nil {
 			return "", err
 		}
-		written, err := downloadVideoFile(ctx, api, item, finalPath, downloadSpeedLimit, downloadedBytes, totalBytes, progress)
+		written, err := downloadFile(ctx, api, item, finalPath, downloadSpeedLimit, downloadedBytes, totalBytes, progress)
 		if err != nil {
 			return "", err
 		}
@@ -167,7 +154,7 @@ func (m *Manager) DownloadVideo(
 			return "", err
 		}
 		if err := os.Rename(targetDirectory, groupOutputPath); err != nil {
-			return "", fmt.Errorf("commit video group directory: %w", err)
+			return "", fmt.Errorf("commit file group directory: %w", err)
 		}
 		outputPath = groupOutputPath
 		groupCommitted = true
@@ -175,10 +162,126 @@ func (m *Manager) DownloadVideo(
 	if err := writeProgress(progress, Progress{Completed: downloadedBytes, Total: totalBytes, BytesDownloaded: downloadedBytes}); err != nil {
 		return "", err
 	}
-	if err := writeLog(log, "info", fmt.Sprintf("Telegram 视频下载完成，共 %d 个文件", len(items))); err != nil {
+	if err := writeLog(log, "info", fmt.Sprintf("Telegram 文件下载完成，共 %d 个", len(items))); err != nil {
 		return "", err
 	}
 	return outputPath, nil
+}
+
+func (m *Manager) ForwardFiles(
+	ctx context.Context,
+	sourceURL string,
+	targetURL string,
+	detectGroupedMedia bool,
+	silent bool,
+	dropAuthor bool,
+	dropMediaCaptions bool,
+	progress ProgressFunc,
+	log LogFunc,
+) (string, error) {
+	sourceLink, err := ParseLink(sourceURL)
+	if err != nil || !sourceLink.HasMessage() {
+		return "", ErrInvalidLink
+	}
+	targetLink, err := ParseTarget(targetURL)
+	if err != nil {
+		return "", ErrInvalidLink
+	}
+	api, peerManager, err := m.client()
+	if err != nil {
+		return "", err
+	}
+	sourcePeer, err := resolveInputPeer(ctx, api, peerManager, sourceLink)
+	if err != nil {
+		return "", err
+	}
+	targetPeer, err := resolveInputPeer(ctx, api, peerManager, targetLink)
+	if err != nil {
+		return "", err
+	}
+
+	selected, err := getMessage(ctx, api, sourcePeer, sourceLink.MessageID)
+	if err != nil {
+		return "", err
+	}
+	forwardMessages := []*tg.Message{selected}
+	if detectGroupedMedia {
+		if _, ok := selected.GetGroupedID(); ok {
+			nearby, err := getNearbyMessages(ctx, api, sourcePeer, selected.ID)
+			if err != nil {
+				return "", err
+			}
+			forwardMessages = selectGroupedMessages(selected, nearby)
+		}
+	}
+
+	items, err := linkedFileItems(forwardMessages, sourcePeer)
+	if err != nil {
+		return "", err
+	}
+	ids := make([]int, len(items))
+	for index, item := range items {
+		ids[index] = item.messageID
+	}
+	if len(ids) == 0 {
+		return "", ErrFileNotFound
+	}
+	if err := writeLog(log, "info", fmt.Sprintf("已找到 %d 个待转发文件", len(ids))); err != nil {
+		return "", err
+	}
+	randomIDs := make([]int64, len(ids))
+	for index := range randomIDs {
+		randomIDs[index], err = gotdcrypto.RandInt64(rand.Reader)
+		if err != nil {
+			return "", fmt.Errorf("generate Telegram forward ID: %w", err)
+		}
+	}
+	if err := writeLog(log, "info", fmt.Sprintf("正在转发到 %s", targetURL)); err != nil {
+		return "", err
+	}
+	if _, err := api.MessagesForwardMessages(ctx, &tg.MessagesForwardMessagesRequest{
+		Silent:            silent,
+		DropAuthor:        dropAuthor,
+		DropMediaCaptions: dropMediaCaptions,
+		FromPeer:          sourcePeer,
+		ID:                ids,
+		RandomID:          randomIDs,
+		ToPeer:            targetPeer,
+	}); err != nil {
+		if tgerr.Is(err, "CHAT_FORWARDS_RESTRICTED") {
+			return "", ErrProtectedContent
+		}
+		if tgerr.Is(err,
+			"CHANNEL_PRIVATE",
+			"CHAT_ADMIN_REQUIRED",
+			"CHAT_GUEST_SEND_FORBIDDEN",
+			"CHAT_RESTRICTED",
+			"CHAT_SEND_AUDIOS_FORBIDDEN",
+			"CHAT_SEND_DOCS_FORBIDDEN",
+			"CHAT_SEND_GIFS_FORBIDDEN",
+			"CHAT_SEND_MEDIA_FORBIDDEN",
+			"CHAT_SEND_PHOTOS_FORBIDDEN",
+			"CHAT_SEND_PLAIN_FORBIDDEN",
+			"CHAT_SEND_VIDEOS_FORBIDDEN",
+			"CHAT_SEND_VOICES_FORBIDDEN",
+			"CHAT_WRITE_FORBIDDEN",
+			"SLOWMODE_MULTI_MSGS_DISABLED",
+			"USER_BANNED_IN_CHANNEL",
+			"USER_IS_BLOCKED",
+			"VOICE_MESSAGES_FORBIDDEN",
+			"YOU_BLOCKED_USER",
+		) {
+			return "", ErrForwardForbidden
+		}
+		return "", fmt.Errorf("forward Telegram files: %w", err)
+	}
+	if err := writeProgress(progress, Progress{Completed: int64(len(ids)), Total: int64(len(ids))}); err != nil {
+		return "", err
+	}
+	if err := writeLog(log, "info", fmt.Sprintf("Telegram 文件转发完成，共 %d 个", len(ids))); err != nil {
+		return "", err
+	}
+	return "", nil
 }
 
 func (m *Manager) DownloadRange(
@@ -457,6 +560,32 @@ func messageDownloadItem(element messages.Elem, prefix string) (downloadItem, st
 	return downloadItem{messageID: message.ID, file: file, size: size, prefix: prefix}, key, true
 }
 
+func linkedFileItems(source []*tg.Message, peer tg.InputPeerClass) ([]downloadItem, error) {
+	items := make([]downloadItem, 0, len(source))
+	for _, message := range source {
+		item, _, ok := messageDownloadItem(messages.Elem{Msg: message, Peer: peer}, "")
+		if !ok {
+			continue
+		}
+		if message.Noforwards {
+			return nil, ErrProtectedContent
+		}
+		items = append(items, item)
+	}
+	return items, nil
+}
+
+func knownTotalSize(items []downloadItem) int64 {
+	var total int64
+	for _, item := range items {
+		if item.size < 1 {
+			return 0
+		}
+		total += item.size
+	}
+	return total
+}
+
 func downloadRangeFile(
 	ctx context.Context,
 	api *tg.Client,
@@ -485,7 +614,7 @@ func downloadRangeFile(
 	return writer.written, nil
 }
 
-func downloadVideoFile(
+func downloadFile(
 	ctx context.Context,
 	api *tg.Client,
 	item downloadItem,
@@ -498,7 +627,7 @@ func downloadVideoFile(
 	partPath := finalPath + ".part"
 	output, err := os.OpenFile(partPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
-		return 0, fmt.Errorf("create video file: %w", err)
+		return 0, fmt.Errorf("create file: %w", err)
 	}
 	committed := false
 	defer func() {
@@ -517,13 +646,13 @@ func downloadVideoFile(
 		},
 	}
 	if _, err := downloader.NewDownloader().Download(api, item.file.Location).Stream(ctx, limitDownloadWriter(ctx, writer, downloadSpeedLimit)); err != nil {
-		return writer.written, fmt.Errorf("download Telegram video: %w", err)
+		return writer.written, fmt.Errorf("download Telegram file: %w", err)
 	}
 	if err := output.Sync(); err != nil {
-		return writer.written, fmt.Errorf("sync video file: %w", err)
+		return writer.written, fmt.Errorf("sync file: %w", err)
 	}
 	if err := output.Close(); err != nil {
-		return writer.written, fmt.Errorf("close video file: %w", err)
+		return writer.written, fmt.Errorf("close file: %w", err)
 	}
 	if err := replaceFile(partPath, finalPath); err != nil {
 		return writer.written, err

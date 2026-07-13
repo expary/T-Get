@@ -153,6 +153,10 @@ func TestTaskAndSettingsRoutes(t *testing.T) {
 	if retiredType.Code != http.StatusBadRequest {
 		t.Fatalf("retired task type status = %d: %s", retiredType.Code, retiredType.Body.String())
 	}
+	retiredVideo := request(t, engine, http.MethodPost, "/api/v1/tasks", []byte(`{"sourceUrls":["https://t.me/example_channel/1"],"type":"video"}`), token)
+	if retiredVideo.Code != http.StatusBadRequest {
+		t.Fatalf("retired video type status = %d: %s", retiredVideo.Code, retiredVideo.Body.String())
+	}
 	invalidChat := request(t, engine, http.MethodPost, "/api/v1/tasks", []byte(`{"mode":"chat","sourceUrl":"https://t.me/example_channel/1","rangeType":"message_id","rangeStart":1,"rangeEnd":10}`), token)
 	if invalidChat.Code != http.StatusBadRequest {
 		t.Fatalf("invalid chat task status = %d: %s", invalidChat.Code, invalidChat.Body.String())
@@ -181,14 +185,30 @@ func TestTaskAndSettingsRoutes(t *testing.T) {
 		t.Fatalf("created tasks = %+v", createdPayload.Data)
 	}
 	for _, current := range createdPayload.Data {
-		if current.Type != task.TypeVideo || !current.DetectGroupedMedia {
+		if current.Type != task.TypeDownload || !current.DetectGroupedMedia {
 			t.Fatalf("unexpected created task: %+v", current)
 		}
 		waitForTaskStatus(t, taskService, current.ID, task.StatusSucceeded)
 	}
+	missingTarget := request(t, engine, http.MethodPost, "/api/v1/tasks", []byte(`{"type":"forward","mode":"messages","sourceUrls":["https://t.me/example_channel/3"]}`), token)
+	if missingTarget.Code != http.StatusBadRequest {
+		t.Fatalf("forward without target status = %d: %s", missingTarget.Code, missingTarget.Body.String())
+	}
+	forwardCreated := request(t, engine, http.MethodPost, "/api/v1/tasks", []byte(`{"type":"forward","mode":"messages","sourceUrls":["https://t.me/example_channel/3"],"targetUrl":"@target_channel","silent":true,"dropMediaCaptions":true}`), token)
+	if forwardCreated.Code != http.StatusOK {
+		t.Fatalf("create forward task status = %d: %s", forwardCreated.Code, forwardCreated.Body.String())
+	}
+	var forwardPayload struct {
+		Data []task.Task `json:"data"`
+	}
+	decode(t, forwardCreated, &forwardPayload)
+	if len(forwardPayload.Data) != 1 || forwardPayload.Data[0].Type != task.TypeForward || forwardPayload.Data[0].TargetURL != "@target_channel" || !forwardPayload.Data[0].ForwardSilent || forwardPayload.Data[0].ForwardDropAuthor || !forwardPayload.Data[0].ForwardDropMediaCaptions {
+		t.Fatalf("unexpected forward task: %+v", forwardPayload.Data)
+	}
+	waitForTaskStatus(t, taskService, forwardPayload.Data[0].ID, task.StatusSucceeded)
 
 	listed := request(t, engine, http.MethodGet, "/api/v1/tasks?page=1&pageSize=20", nil, token)
-	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"total":3`) {
+	if listed.Code != http.StatusOK || !strings.Contains(listed.Body.String(), `"total":4`) {
 		t.Fatalf("unexpected task list: %s", listed.Body.String())
 	}
 	logs := request(t, engine, http.MethodGet, "/api/v1/tasks/"+strconv.FormatInt(createdPayload.Data[0].ID, 10)+"/logs", nil, token)

@@ -84,14 +84,14 @@ server/
     ├── router/             # 路由与 HTTP handler
     ├── settings/           # 本地运行设置
     ├── task/               # SQLite 任务队列与 SSE 日志
-    └── telegram/           # gotd 登录、消息视频、范围文件下载和历史导出兼容
+    └── telegram/           # gotd 登录、附件下载、文件转发和历史导出兼容
 
 web/src/
 ├── components/Application/ # Naive UI 全局 Provider
 ├── config/                 # 管理端站点配置
 ├── layout/                 # 模板 Layout 与布局组件
 ├── stores/                 # Pinia 共享状态
-├── views/                  # T-Get 路由页面
+├── views/                  # 仪表盘、任务中心、任务日志和系统设置页面
 ├── api.ts                  # API 类型、请求和拦截器
 ├── App.vue                 # 根配置与主题
 ├── main.ts                 # 应用启动入口
@@ -102,6 +102,8 @@ web/src/
 文件增长到难以浏览或出现第二个清晰业务模块时再按领域拆目录，不为“以后可能需要”提前分层。
 
 运行时文件默认位于 `server/data/`：SQLite 数据库、WAL/SHM、`telegram.session` 和默认 `downloads/`。它们均不得提交 Git；下载目录可在设置页改为绝对路径。
+
+当前任务队列新建类型为 `download` 和 `forward`，`video`、`chat_export` 仅用于兼容历史数据库。消息直链和群组/频道范围下载的附件统一写入 `<downloadDir>/files/`；文件转发由 Telegram 服务端完成，不在本地生成产物。任务中心提供消息直链、群组/频道和文件转发三个标签，任务列表与实时输出仍统一位于任务日志页。
 
 ## 6. 变更流程
 

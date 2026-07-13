@@ -11,6 +11,7 @@ import (
 const taskColumns = `
 	id, source_url, task_type, source_mode, detect_grouped_media,
 	range_type, range_start, range_end, include_discussion,
+	target_url, forward_silent, forward_drop_author, forward_drop_media_captions,
 	status, progress, bytes_downloaded, total_bytes,
 	download_speed_bytes, output_path, error_message,
 	CAST(strftime('%s', created_at) AS INTEGER),
@@ -40,10 +41,12 @@ func (r *Repository) createMany(ctx context.Context, inputs []CreateInput) ([]Ta
 		result, err := tx.ExecContext(ctx, `
 			INSERT INTO download_task (
 				source_url, task_type, source_mode, detect_grouped_media,
-				range_type, range_start, range_end, include_discussion
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+				range_type, range_start, range_end, include_discussion,
+				target_url, forward_silent, forward_drop_author, forward_drop_media_captions
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`, input.SourceURL, input.Type, input.Mode, input.DetectGroupedMedia,
-			input.RangeType, input.RangeStart, input.RangeEnd, input.IncludeDiscussion)
+			input.RangeType, input.RangeStart, input.RangeEnd, input.IncludeDiscussion,
+			input.TargetURL, input.ForwardSilent, input.ForwardDropAuthor, input.ForwardDropMediaCaptions)
 		if err != nil {
 			return nil, nil, fmt.Errorf("create task: %w", err)
 		}
@@ -360,6 +363,10 @@ func scanTask(row rowScanner) (*Task, error) {
 		&task.RangeStart,
 		&task.RangeEnd,
 		&task.IncludeDiscussion,
+		&task.TargetURL,
+		&task.ForwardSilent,
+		&task.ForwardDropAuthor,
+		&task.ForwardDropMediaCaptions,
 		&task.Status,
 		&task.Progress,
 		&task.BytesDownloaded,

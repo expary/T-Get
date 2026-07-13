@@ -25,6 +25,10 @@ func TestParseLink(t *testing.T) {
 		{name: "message id overflow", raw: "https://t.me/example/2147483648", wantErr: true},
 		{name: "discussion comment unsupported", raw: "https://t.me/example/42?comment=7", wantErr: true},
 		{name: "blank discussion comment unsupported", raw: "https://t.me/example?comment=", wantErr: true},
+		{name: "unicode username rejected", raw: "https://t.me/中文群/1", wantErr: true},
+		{name: "numeric username rejected", raw: "https://t.me/123group/1", wantErr: true},
+		{name: "double underscore rejected", raw: "https://t.me/example__group/1", wantErr: true},
+		{name: "long username rejected", raw: "https://t.me/abcdefghijklmnopqrstuvwxyz1234567/1", wantErr: true},
 	}
 
 	for _, tt := range tests {
@@ -41,6 +45,38 @@ func TestParseLink(t *testing.T) {
 			}
 			if got != tt.want {
 				t.Fatalf("ParseLink(%q) = %#v, want %#v", tt.raw, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseTarget(t *testing.T) {
+	tests := []struct {
+		raw     string
+		want    Link
+		wantErr bool
+	}{
+		{raw: "@example_channel", want: Link{Username: "example_channel"}},
+		{raw: "example_channel", want: Link{Username: "example_channel"}},
+		{raw: "https://t.me/example_channel", want: Link{Username: "example_channel"}},
+		{raw: "https://t.me/c/123456", want: Link{ChannelID: 123456}},
+		{raw: "https://t.me/example_channel/42", wantErr: true},
+		{raw: "https://t.me/+invite", wantErr: true},
+		{raw: "@中文群", wantErr: true},
+		{raw: "123target", wantErr: true},
+		{raw: "", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			got, err := ParseTarget(tt.raw)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("ParseTarget(%q) succeeded: %#v", tt.raw, got)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("ParseTarget(%q) = (%#v, %v), want %#v", tt.raw, got, err, tt.want)
 			}
 		})
 	}

@@ -7,7 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode"
+
+	"github.com/gotd/td/telegram/deeplink"
 )
 
 var ErrInvalidLink = errors.New("invalid Telegram link")
@@ -95,6 +96,24 @@ func ParseLink(raw string) (Link, error) {
 	return link, nil
 }
 
+func ParseTarget(raw string) (Link, error) {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "@") {
+		raw = strings.TrimPrefix(raw, "@")
+	}
+	if !strings.Contains(raw, "://") {
+		if !validUsername(raw) {
+			return Link{}, ErrInvalidLink
+		}
+		return Link{Username: raw}, nil
+	}
+	link, err := ParseLink(raw)
+	if err != nil || link.HasMessage() {
+		return Link{}, ErrInvalidLink
+	}
+	return link, nil
+}
+
 func positiveInt(raw string) (int, error) {
 	value, err := strconv.Atoi(raw)
 	if err != nil || value <= 0 || value > math.MaxInt32 {
@@ -104,13 +123,5 @@ func positiveInt(raw string) (int, error) {
 }
 
 func validUsername(value string) bool {
-	if len(value) < 3 || len(value) > 64 || strings.HasPrefix(value, "+") {
-		return false
-	}
-	for _, r := range value {
-		if r != '_' && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
-			return false
-		}
-	}
-	return true
+	return deeplink.ValidateDomain(value) == nil
 }

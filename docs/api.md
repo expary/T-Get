@@ -151,7 +151,7 @@ Authorization: Bearer <token>
 
 ## 7. 任务
 
-新任务只创建内部类型 `video`，客户端不再提交任务类型。`mode` 区分消息直链 `messages` 与群组/频道范围 `chat`；`chat_export` 仅为已有数据库中的历史任务保留，不能通过 API 新建。
+新任务类型为 `download` 或 `forward`；历史 `video` 和 `chat_export` 只为已有数据库记录保留，不能通过 API 新建。`type` 省略时按 `download` 处理。`mode` 区分消息直链 `messages` 与群组/频道范围 `chat`，其中 `forward` 只支持 `messages`。
 
 创建任务：
 
@@ -161,21 +161,23 @@ Content-Type: application/json
 Authorization: Bearer <token>
 
 {
+  "type": "download",
   "mode": "messages",
   "sourceUrls": [
     "https://t.me/example_channel/42",
-    "https://t.me/c/123456/7/78"
+    "https://t.me/c/123456/78"
   ],
   "detectGroupedMedia": true
 }
 ```
 
-`messages` 模式的 `sourceUrls` 去除首尾空白、空项和重复项后必须包含 `1..100` 个 Telegram 消息直链，每个链接都必须带消息 ID。公开频道和 `/c/` 私有频道均支持普通 `/<message>` 与论坛主题 `/<topic>/<message>` 路径；带 `comment` 查询参数的讨论组评论链接当前不支持。服务会先校验全部链接，再在一个 SQLite 事务中逐链接创建任务，失败时不会留下部分任务。为兼容 v3 客户端，请求省略 `mode` 但提供 `sourceUrls` 时仍按 `messages` 处理；新客户端必须显式提交 `mode`。
+`messages` 模式的 `sourceUrls` 去除首尾空白、空项和重复项后必须包含 `1..100` 个带消息 ID 的 Telegram 消息直链。公开频道和当前账号可访问的 `/c/` 私有频道均可使用；带 `comment` 查询参数的讨论组评论链接不支持。服务会先校验全部链接，再在一个 SQLite 事务中逐链接创建任务，失败时不会留下部分任务。为兼容旧客户端，请求省略 `mode` 但提供 `sourceUrls` 时仍按 `messages` 处理；新客户端必须显式提交 `type` 和 `mode`。
 
 群组/频道范围任务：
 
 ```json
 {
+  "type": "download",
   "mode": "chat",
   "sourceUrl": "https://t.me/example_channel",
   "rangeType": "time",
@@ -189,20 +191,47 @@ Authorization: Bearer <token>
 
 范围任务下载所选消息中 gotd 可解析为 `File` 的附件，包括视频、文档和图片等。`includeDiscussion` 只对广播频道生效：范围先筛选频道消息，再抓取这些消息对应讨论线程中的附件；普通群组设置该选项时会记录警告并忽略。频道没有讨论组或所选消息没有可读讨论线程时记录警告，仍继续处理频道自身附件；权限、网络或其他 Telegram RPC 错误使任务失败。
 
-两种模式成功响应的 `data` 都是 `Task[]`。`messages` 按创建顺序返回多个任务，`chat` 返回只含一个任务的数组：
+文件转发任务：
+
+```json
+{
+  "type": "forward",
+  "mode": "messages",
+  "sourceUrls": ["https://t.me/example_channel/42"],
+  "targetUrl": "https://t.me/target_channel",
+  "detectGroupedMedia": true,
+  "silent": false,
+  "dropAuthor": false,
+  "dropMediaCaptions": false
+}
+```
+
+`forward` 使用与下载相同的消息直链批量校验，每个来源链接创建一个任务。`targetUrl` 必须是不带消息 ID 的公开用户、群组或频道用户名、`@username`、公开链接，或当前账号对话列表中可解析的 `/c/<channelId>` 链接。邀请链接不接收，也不会自动加入目标。转发任务不接受 `sourceUrl`、范围字段或 `includeDiscussion`。
+
+转发只选择来源消息中的文件附件；消息没有 gotd 可解析的文件时任务失败。开启 `detectGroupedMedia` 后选择同一媒体组内最多 10 条消息的文件并一次转发，保持消息 ID 顺序。`silent` 表示目标客户端不触发通知，`dropAuthor` 隐藏原作者，`dropMediaCaptions` 移除媒体说明文字；后两项是独立选项。当前不支持转发到指定主题、计划转发、置顶、自动加入会话或付费消息。
+
+受保护内容返回可展示的任务失败原因，不尝试绕过 Telegram 限制。目标不可访问、账号没有写入或对应媒体类型权限、慢速模式不允许批量消息等情况同样使任务失败；第三方原始 RPC 错误不会直接返回给客户端。
+
+请求类型、链接或字段组合无效时创建接口返回 HTTP 400，且不写入任何任务。Telegram 内容、访问和权限错误发生在异步执行阶段：创建接口已成功返回，随后任务进入 `failed`，具体脱敏原因写入 `errorMessage` 和任务日志。
+
+三种创建形式成功响应的 `data` 都是 `Task[]`。消息直链下载和文件转发按创建顺序返回多个任务，群组/频道范围下载返回只含一个任务的数组：
 
 ```json
 [
   {
     "id": 18,
     "sourceUrl": "https://t.me/example_channel/42",
-    "type": "video",
+    "type": "download",
     "mode": "messages",
     "detectGroupedMedia": true,
     "rangeType": "",
     "rangeStart": 0,
     "rangeEnd": 0,
     "includeDiscussion": false,
+    "targetUrl": "",
+    "silent": false,
+    "dropAuthor": false,
+    "dropMediaCaptions": false,
     "status": "pending",
     "progress": 0,
     "bytesDownloaded": 0,
@@ -215,14 +244,14 @@ Authorization: Bearer <token>
 ]
 ```
 
-`detectGroupedMedia` 省略时默认为 `false`，此时只检查并下载直链消息自身的视频。设为 `true` 且锚点带 Telegram `grouped_id` 时，最多探测同一媒体组的 10 项，按消息 ID 升序下载组内全部视频；锚点本身可以是组内照片。单视频任务的 `outputPath` 是文件，多视频组任务的 `outputPath` 是包含任务 ID 的独立相册目录。任务响应同时返回 `detectGroupedMedia`，用于准确展示历史选项。
+`detectGroupedMedia` 省略时默认为 `false`，此时只处理直链消息自身的文件。设为 `true` 且锚点带 Telegram `grouped_id` 时，最多探测同一媒体组的 10 项，按消息 ID 升序处理组内全部文件。单文件下载任务的 `outputPath` 是文件，多文件组下载任务的 `outputPath` 是包含任务 ID 的独立相册目录；转发任务不生成本地文件，`outputPath` 保持空字符串。
 
 `chat` 任务的 `outputPath` 是当前任务独占的范围文件目录。由于照片等附件没有可靠的预知大小，范围任务的 `progress` 按已完成文件数计算，`bytesDownloaded` 与仪表盘汇总下载速度仍随写入更新，`totalBytes` 保持 `0`；成功时统一置为 `100`。
 
 列表与详情：
 
 ```http
-GET /api/v1/tasks?page=1&pageSize=20&type=video&status=running
+GET /api/v1/tasks?page=1&pageSize=20&type=download&status=running
 GET /api/v1/tasks/:id
 ```
 
@@ -237,7 +266,7 @@ GET /api/v1/tasks/:id
 }
 ```
 
-任务状态固定为 `pending -> running -> succeeded|failed`；`cancelled` 为保留的终态，当前没有取消端点。进程重启时遗留的 `running` 任务标记为 `failed`，尚未开始的 `pending` 任务继续按 ID 顺序执行。媒体组进度的 `bytesDownloaded` / `totalBytes` 是选中视频已写入字节和所有视频 `Document.Size` 的总和。
+`type` 过滤可使用 `download`、`forward`、`video` 或 `chat_export`；后两项只用于查看历史记录。任务状态固定为 `pending -> running -> succeeded|failed`；`cancelled` 为保留的终态，当前没有取消端点。进程重启时遗留的 `running` 任务标记为 `failed`，尚未开始的 `pending` 任务继续按 ID 顺序执行。消息直链媒体组下载的 `bytesDownloaded` / `totalBytes` 是选中文件已写入字节和已知文件大小总和；转发任务按文件数更新进度，字节字段保持 `0`。
 
 ## 8. 任务日志
 
@@ -258,7 +287,7 @@ Last-Event-ID: 10
 
 SSE 端点不使用统一 JSON envelope。每条事件名为 `log`，`id` 是持久化日志 ID，`data` 是 `TaskLog` JSON。连接先回放 `Last-Event-ID` 之后的 SQLite 日志，再订阅实时日志；任务进入终态后关闭。浏览器必须使用支持自定义 `Authorization` 头的流式 `fetch`，禁止把 JWT 放进查询参数。
 
-任务页只负责创建。任务列表、状态筛选和当前任务的实时输出统一放在日志页；日志页把任务分为 `running`（正在下载）、`pending`（等待下载）、`succeeded`（已完成下载）和 `failed`（错误）四组，保留的 `cancelled` 状态归入错误组。任务列表和状态每 5 秒静默刷新，SSE 只负责当前选中任务的日志内容；状态刷新失败不得清空上一次可用数据。
+任务中心只负责创建下载和转发任务。任务列表、状态筛选和当前任务的实时输出统一放在日志页；日志页把任务分为 `running`（进行中）、`pending`（等待中）、`succeeded`（已完成）和 `failed`（错误）四组，保留的 `cancelled` 状态归入错误组。任务列表和状态每 5 秒静默刷新，SSE 只负责当前选中任务的日志内容；状态刷新失败不得清空上一次可用数据。
 
 ## 9. 设置与 Telegram 登录
 
@@ -275,7 +304,7 @@ PUT /api/v1/settings/telegram-api
 - `PUT /settings/general`：只接收 `downloadDir`、`proxyUrl`、`downloadConcurrency`、`downloadSpeedLimit`；
 - `PUT /settings/telegram-api`：只接收 `apiId`、`apiHash`，不要求手机号。
 
-`downloadConcurrency` 为 `1..8`，控制消息视频、范围文件和历史聊天导出任务合计的并行执行数，默认 `1`，保存后立即影响任务调度。提高上限后可继续领取任务；降低上限只阻止领取超出新上限的任务，不取消或中断正在执行的任务。`downloadSpeedLimit` 使用 bytes/s，`0` 表示不限速，最大 `1073741824`（1 GiB/s）；限制按每个消息视频或范围文件任务独立计算，只在任务开始时读取，历史聊天 JSON 导出不受限。多个任务并行时总带宽可能达到单任务限制的倍数。
+`downloadConcurrency` 为 `1..8`，控制下载、转发和历史聊天导出任务合计的并行执行数，默认 `1`，保存后立即影响任务调度。提高上限后可继续领取任务；降低上限只阻止领取超出新上限的任务，不取消或中断正在执行的任务。`downloadSpeedLimit` 使用 bytes/s，`0` 表示不限速，最大 `1073741824`（1 GiB/s）；限制按每个消息直链或范围下载任务独立计算，只在任务开始时读取，转发和历史聊天 JSON 导出不受限。多个下载任务并行时总带宽可能达到单任务限制的倍数。
 
 `proxyUrl` 可为空，或使用不含账号密码、查询串和片段的 `socks5://`、`socks5h://`、`http://`、`https://` 地址。`apiHash` 仅在更新请求中接收；任何响应中固定为空字符串，并通过 `hasApiHash` 表示是否已配置。空 `apiHash` 表示保留已有值。
 

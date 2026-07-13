@@ -18,19 +18,21 @@ import {
   type FormInst,
   type FormRules,
 } from "naive-ui";
-import { createTask, type TaskMode, type TaskRangeType } from "../api";
+import { createTask, type TaskRangeType } from "../api";
 
 const telegramHosts = new Set(["t.me", "www.t.me", "telegram.me", "www.telegram.me"]);
 const positiveInteger = /^[1-9]\d*$/;
-const telegramUsername = /^[\p{L}\p{N}_]{3,64}$/u;
+const telegramUsername = /^[A-Za-z][A-Za-z0-9_]{0,31}$/;
 const maxTelegramID = 2_147_483_647;
 
 const message = useMessage();
 const formRef = ref<FormInst | null>(null);
 const isCreating = ref(false);
 
+type TaskFormMode = "messages" | "chat" | "forward";
+
 interface TaskForm {
-  mode: TaskMode;
+  mode: TaskFormMode;
   sourceUrls: string;
   detectGroupedMedia: boolean;
   sourceUrl: string;
@@ -39,6 +41,10 @@ interface TaskForm {
   rangeStart: number | null;
   rangeEnd: number | null;
   includeDiscussion: boolean;
+  targetUrl: string;
+  silent: boolean;
+  dropAuthor: boolean;
+  dropMediaCaptions: boolean;
 }
 
 function emptyForm(): TaskForm {
@@ -52,6 +58,10 @@ function emptyForm(): TaskForm {
     rangeStart: null,
     rangeEnd: null,
     includeDiscussion: false,
+    targetUrl: "",
+    silent: false,
+    dropAuthor: false,
+    dropMediaCaptions: false,
   };
 }
 
@@ -67,6 +77,10 @@ function isTelegramID(value: string): boolean {
 
 function isTelegramChannelID(value: string): boolean {
   return positiveInteger.test(value) && Number.isSafeInteger(Number(value));
+}
+
+function isTelegramUsername(value: string): boolean {
+  return telegramUsername.test(value) && !value.endsWith("_") && !value.includes("__");
 }
 
 function isTelegramMessageLink(raw: string): boolean {
@@ -88,7 +102,7 @@ function isTelegramMessageLink(raw: string): boolean {
     return (
       parts.length >= 2 &&
       parts.length <= 3 &&
-      telegramUsername.test(parts[0]) &&
+      isTelegramUsername(parts[0]) &&
       parts.slice(1).every(isTelegramID)
     );
   } catch {
@@ -106,15 +120,21 @@ function isTelegramChatLink(raw: string): boolean {
     if (parts[0] === "s") parts = parts.slice(1);
     return parts[0] === "c"
       ? parts.length === 2 && isTelegramChannelID(parts[1])
-      : parts.length === 1 && telegramUsername.test(parts[0]);
+      : parts.length === 1 && isTelegramUsername(parts[0]);
   } catch {
     return false;
   }
 }
 
+function isTelegramTarget(raw: string): boolean {
+  const value = raw.trim();
+  if (value.startsWith("@")) return isTelegramUsername(value.slice(1));
+  return isTelegramUsername(value) || isTelegramChatLink(value);
+}
+
 const rules = computed<FormRules>(() => {
-  if (form.mode === "messages") {
-    return {
+  if (form.mode === "messages" || form.mode === "forward") {
+    const messageRules: FormRules = {
       sourceUrls: [
         { required: true, message: "请输入至少一条 Telegram 消息直链", trigger: "blur" },
         {
@@ -131,6 +151,19 @@ const rules = computed<FormRules>(() => {
         },
       ],
     };
+    if (form.mode === "forward") {
+      messageRules.targetUrl = [
+        { required: true, message: "请输入转发目标", trigger: "blur" },
+        {
+          validator: (_rule, value) => {
+            const target = String(value ?? "").trim();
+            return !target || isTelegramTarget(target) || new Error("请输入目标链接或用户名");
+          },
+          trigger: "blur",
+        },
+      ];
+    }
+    return messageRules;
   }
 
   const chatRules: FormRules = {
@@ -213,13 +246,26 @@ async function handleCreate(): Promise<void> {
   isCreating.value = true;
   try {
     const created = await createTask(
-      form.mode === "messages"
+      form.mode === "forward"
         ? {
+            type: "forward",
+            mode: "messages",
+            sourceUrls: normalizedLinks(form.sourceUrls),
+            targetUrl: form.targetUrl.trim(),
+            detectGroupedMedia: form.detectGroupedMedia,
+            silent: form.silent,
+            dropAuthor: form.dropAuthor,
+            dropMediaCaptions: form.dropMediaCaptions,
+          }
+        : form.mode === "messages"
+        ? {
+            type: "download",
             mode: "messages",
             sourceUrls: normalizedLinks(form.sourceUrls),
             detectGroupedMedia: form.detectGroupedMedia,
           }
         : {
+            type: "download",
             mode: "chat",
             sourceUrl: form.sourceUrl.trim(),
             rangeType: form.rangeType,
@@ -248,14 +294,14 @@ async function handleCreate(): Promise<void> {
   <div class="tasks-page">
     <NFlex vertical :size="16">
       <div class="n-layout-page-header">
-        <NCard :bordered="false" title="下载任务" />
+        <NCard :bordered="false" title="任务中心" />
       </div>
 
       <NCard
         :bordered="false"
         :segmented="{ content: true }"
         size="small"
-        title="新建下载任务"
+        title="新建任务"
         class="proCard"
       >
         <NForm
@@ -334,6 +380,35 @@ async function handleCreate(): Promise<void> {
                 抓取频道讨论组文件
               </NCheckbox>
             </NTabPane>
+
+            <NTabPane name="forward" tab="文件转发" display-directive="if">
+              <NFormItem label="来源消息直链" path="sourceUrls">
+                <NInput
+                  v-model:value="form.sourceUrls"
+                  type="textarea"
+                  placeholder="每行一条消息直链，最多 100 条"
+                  :autosize="{ minRows: 5, maxRows: 10 }"
+                  clearable
+                />
+              </NFormItem>
+              <NFormItem label="转发目标" path="targetUrl">
+                <NInput
+                  v-model:value="form.targetUrl"
+                  placeholder="https://t.me/example、@example 或 example"
+                  clearable
+                />
+              </NFormItem>
+              <NFlex :size="20" wrap class="tasks-form__options">
+                <NCheckbox v-model:checked="form.detectGroupedMedia">
+                  探测并转发完整媒体组
+                </NCheckbox>
+                <NCheckbox v-model:checked="form.silent">静默转发</NCheckbox>
+                <NCheckbox v-model:checked="form.dropAuthor">隐藏原作者</NCheckbox>
+                <NCheckbox v-model:checked="form.dropMediaCaptions">
+                  移除媒体说明
+                </NCheckbox>
+              </NFlex>
+            </NTabPane>
           </NTabs>
           <NFlex justify="end" class="tasks-form__actions">
             <NButton attr-type="submit" type="primary" :loading="isCreating">创建任务</NButton>
@@ -361,5 +436,9 @@ async function handleCreate(): Promise<void> {
 
 .tasks-form__actions {
   margin-top: 20px;
+}
+
+.tasks-form__options {
+  min-height: 34px;
 }
 </style>

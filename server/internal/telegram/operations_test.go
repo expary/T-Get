@@ -76,6 +76,50 @@ func TestSelectGroupedMessages(t *testing.T) {
 	}
 }
 
+func TestLinkedFileItemsAcceptsDocumentsAndPhotos(t *testing.T) {
+	document := &tg.Message{
+		ID: 2,
+		Media: &tg.MessageMediaDocument{Document: &tg.Document{
+			ID:       20,
+			MimeType: "application/pdf",
+			Size:     12,
+			Attributes: []tg.DocumentAttributeClass{
+				&tg.DocumentAttributeFilename{FileName: "report.pdf"},
+			},
+		}},
+	}
+	photo := &tg.Message{
+		ID: 3,
+		Media: &tg.MessageMediaPhoto{Photo: &tg.Photo{
+			ID: 30,
+			Sizes: []tg.PhotoSizeClass{
+				&tg.PhotoSize{Type: "x", W: 100, H: 100},
+			},
+		}},
+	}
+	items, err := linkedFileItems([]*tg.Message{{ID: 1}, document, photo}, &tg.InputPeerSelf{})
+	if err != nil {
+		t.Fatalf("select linked files: %v", err)
+	}
+	if len(items) != 2 || items[0].messageID != 2 || items[0].file.Name != "report.pdf" || items[0].size != 12 || items[1].messageID != 3 {
+		t.Fatalf("linked files = %+v", items)
+	}
+
+	document.Noforwards = true
+	if _, err := linkedFileItems([]*tg.Message{document}, &tg.InputPeerSelf{}); !errors.Is(err, ErrProtectedContent) {
+		t.Fatalf("protected file error = %v, want ErrProtectedContent", err)
+	}
+}
+
+func TestKnownTotalSize(t *testing.T) {
+	if got := knownTotalSize([]downloadItem{{size: 10}, {size: 20}}); got != 30 {
+		t.Fatalf("known total = %d, want 30", got)
+	}
+	if got := knownTotalSize([]downloadItem{{size: 10}, {size: 0}}); got != 0 {
+		t.Fatalf("mixed known and unknown total = %d, want 0", got)
+	}
+}
+
 func TestRangeSelectorUsesInclusiveBounds(t *testing.T) {
 	byID, err := newRangeSelector("message_id", 10, 20)
 	if err != nil {

@@ -16,7 +16,7 @@ function renderIcon(icon: Component): () => ReturnType<typeof h> {
 
 const menus: MenuOption[] = [
   { label: "仪表盘", key: "dashboard", icon: renderIcon(LayoutDashboard) },
-  { label: "下载任务", key: "tasks", icon: renderIcon(ListTodo) },
+  { label: "任务中心", key: "tasks", icon: renderIcon(ListTodo) },
   { label: "任务日志", key: "logs", icon: renderIcon(ScrollText) },
   { label: "系统设置", key: "settings", icon: renderIcon(Settings) },
 ];

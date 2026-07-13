@@ -14,7 +14,7 @@ import (
 	_ "github.com/mattn/go-sqlite3"
 )
 
-const schemaVersion = 4
+const schemaVersion = 5
 
 //go:embed schema.sql
 var initialSchema string
@@ -27,6 +27,9 @@ var migrationV3 string
 
 //go:embed migration_v4.sql
 var migrationV4 string
+
+//go:embed migration_v5.sql
+var migrationV5 string
 
 func Open(path string) (*sql.DB, error) {
 	path = strings.TrimSpace(path)
@@ -88,6 +91,8 @@ func migrate(ctx context.Context, db *sql.DB) error {
 			statements = migrationV3
 		case 4:
 			statements = migrationV4
+		case 5:
+			statements = migrationV5
 		default:
 			return fmt.Errorf("missing database migration to version %d", nextVersion)
 		}

@@ -26,7 +26,7 @@ const router = createRouter({
           path: "tasks",
           name: "tasks",
           component: () => import("./views/TasksView.vue"),
-          meta: { title: "下载任务" },
+          meta: { title: "任务中心" },
         },
         {
           path: "logs",

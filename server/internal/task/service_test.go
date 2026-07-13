@@ -55,7 +55,7 @@ func TestServiceRecoversAndProcessesPendingTask(t *testing.T) {
 
 	interrupted, err := service.Create(t.Context(), CreateInput{
 		SourceURL: "https://t.me/example/1",
-		Type:      TypeVideo,
+		Type:      TypeDownload,
 	})
 	if err != nil {
 		t.Fatalf("create interrupted task: %v", err)
@@ -178,7 +178,7 @@ func TestServiceAppliesConcurrencyChanges(t *testing.T) {
 	for index := range tasks {
 		tasks[index], err = service.Create(t.Context(), CreateInput{
 			SourceURL: "https://t.me/example/" + string(rune('1'+index)),
-			Type:      TypeVideo,
+			Type:      TypeDownload,
 		})
 		if err != nil {
 			t.Fatalf("create task %d: %v", index, err)
@@ -241,15 +241,20 @@ func TestServiceValidatesInputs(t *testing.T) {
 	}{
 		{name: "empty batch", want: ErrInvalidSourceURL},
 		{name: "unknown type", input: []CreateInput{{SourceURL: "url", Type: "other"}}, want: ErrInvalidType},
+		{name: "historical video retired", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeVideo}}, want: ErrInvalidType},
 		{name: "chat export retired", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeChatExport}}, want: ErrInvalidType},
-		{name: "unknown mode", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeVideo, Mode: "other"}}, want: ErrInvalidMode},
-		{name: "message task with range", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeVideo, Mode: ModeMessages, RangeType: RangeTime, RangeStart: 1, RangeEnd: 2}}, want: ErrInvalidRange},
-		{name: "chat without range", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeVideo, Mode: ModeChat}}, want: ErrInvalidRange},
-		{name: "chat reversed range", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeVideo, Mode: ModeChat, RangeType: RangeTime, RangeStart: 2, RangeEnd: 1}}, want: ErrInvalidRange},
-		{name: "chat ID overflow", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeVideo, Mode: ModeChat, RangeType: RangeMessageID, RangeStart: 1, RangeEnd: math.MaxInt32 + 1}}, want: ErrInvalidRange},
-		{name: "chat grouped media", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeVideo, Mode: ModeChat, RangeType: RangeMessageID, RangeStart: 1, RangeEnd: 2, DetectGroupedMedia: true}}, want: ErrInvalidRange},
-		{name: "blank source", input: []CreateInput{{SourceURL: " ", Type: TypeVideo}}, want: ErrInvalidSourceURL},
-		{name: "invalid second source", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeVideo}, {SourceURL: "\n", Type: TypeVideo}}, want: ErrInvalidSourceURL},
+		{name: "unknown mode", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeDownload, Mode: "other"}}, want: ErrInvalidMode},
+		{name: "message task with range", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeDownload, Mode: ModeMessages, RangeType: RangeTime, RangeStart: 1, RangeEnd: 2}}, want: ErrInvalidRange},
+		{name: "chat without range", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeDownload, Mode: ModeChat}}, want: ErrInvalidRange},
+		{name: "chat reversed range", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeDownload, Mode: ModeChat, RangeType: RangeTime, RangeStart: 2, RangeEnd: 1}}, want: ErrInvalidRange},
+		{name: "chat ID overflow", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeDownload, Mode: ModeChat, RangeType: RangeMessageID, RangeStart: 1, RangeEnd: math.MaxInt32 + 1}}, want: ErrInvalidRange},
+		{name: "chat grouped media", input: []CreateInput{{SourceURL: "https://t.me/example", Type: TypeDownload, Mode: ModeChat, RangeType: RangeMessageID, RangeStart: 1, RangeEnd: 2, DetectGroupedMedia: true}}, want: ErrInvalidRange},
+		{name: "download with target", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeDownload, TargetURL: "https://t.me/target"}}, want: ErrInvalidForward},
+		{name: "forward without target", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeForward}}, want: ErrInvalidTargetURL},
+		{name: "forward chat mode", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeForward, Mode: ModeChat, TargetURL: "https://t.me/target"}}, want: ErrInvalidMode},
+		{name: "forward with range", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeForward, TargetURL: "https://t.me/target", RangeType: RangeTime, RangeStart: 1, RangeEnd: 2}}, want: ErrInvalidForward},
+		{name: "blank source", input: []CreateInput{{SourceURL: " ", Type: TypeDownload}}, want: ErrInvalidSourceURL},
+		{name: "invalid second source", input: []CreateInput{{SourceURL: "https://t.me/example/1", Type: TypeDownload}, {SourceURL: "\n", Type: TypeDownload}}, want: ErrInvalidSourceURL},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -264,7 +269,7 @@ func TestServiceValidatesInputs(t *testing.T) {
 	}
 	created, err := service.CreateMany(t.Context(), []CreateInput{{
 		SourceURL:          " https://t.me/example/1 ",
-		Type:               TypeVideo,
+		Type:               TypeDownload,
 		DetectGroupedMedia: true,
 	}})
 	if err != nil || len(created) != 1 || created[0].SourceURL != "https://t.me/example/1" || created[0].Mode != ModeMessages || !created[0].DetectGroupedMedia {
@@ -272,7 +277,7 @@ func TestServiceValidatesInputs(t *testing.T) {
 	}
 	chat, err := service.Create(t.Context(), CreateInput{
 		SourceURL:         "https://t.me/example",
-		Type:              TypeVideo,
+		Type:              TypeDownload,
 		Mode:              ModeChat,
 		RangeType:         RangeMessageID,
 		RangeStart:        10,
@@ -281,6 +286,16 @@ func TestServiceValidatesInputs(t *testing.T) {
 	})
 	if err != nil || chat.Mode != ModeChat || chat.RangeType != RangeMessageID || chat.RangeStart != 10 || chat.RangeEnd != 20 || !chat.IncludeDiscussion {
 		t.Fatalf("Create(chat) = (%+v, %v)", chat, err)
+	}
+	forwarded, err := service.Create(t.Context(), CreateInput{
+		SourceURL:                "https://t.me/example/1",
+		Type:                     TypeForward,
+		TargetURL:                " https://t.me/target ",
+		ForwardSilent:            true,
+		ForwardDropMediaCaptions: true,
+	})
+	if err != nil || forwarded.Type != TypeForward || forwarded.Mode != ModeMessages || forwarded.TargetURL != "https://t.me/target" || !forwarded.ForwardSilent || forwarded.ForwardDropAuthor || !forwarded.ForwardDropMediaCaptions {
+		t.Fatalf("Create(forward) = (%+v, %v)", forwarded, err)
 	}
 	if _, err := service.List(t.Context(), ListOptions{Page: -1}); !errors.Is(err, ErrInvalidPage) {
 		t.Fatalf("list error = %v, want ErrInvalidPage", err)

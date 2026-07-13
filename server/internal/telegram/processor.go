@@ -42,7 +42,7 @@ func (p *TaskProcessor) Process(
 		lastAt = now
 		lastBytes = value.BytesDownloaded
 		totalBytes := int64(0)
-		if current.Type == task.TypeVideo && current.Mode != task.ModeChat {
+		if (current.Type == task.TypeVideo || current.Type == task.TypeDownload) && current.Mode != task.ModeChat {
 			totalBytes = value.Total
 		}
 		callbackErr = report(task.ProgressUpdate{
@@ -70,12 +70,14 @@ func (p *TaskProcessor) Process(
 
 	var outputPath string
 	switch current.Type {
-	case task.TypeVideo:
+	case task.TypeVideo, task.TypeDownload:
 		if current.Mode == task.ModeChat {
 			outputPath, err = p.manager.DownloadRange(ctx, current.ID, current.SourceURL, runtime.DownloadDir, runtime.DownloadSpeedLimit, string(current.RangeType), current.RangeStart, current.RangeEnd, current.IncludeDiscussion, progress, log)
 		} else {
-			outputPath, err = p.manager.DownloadVideo(ctx, current.ID, current.SourceURL, runtime.DownloadDir, runtime.DownloadSpeedLimit, current.DetectGroupedMedia, progress, log)
+			outputPath, err = p.manager.DownloadFiles(ctx, current.ID, current.SourceURL, runtime.DownloadDir, runtime.DownloadSpeedLimit, current.DetectGroupedMedia, progress, log)
 		}
+	case task.TypeForward:
+		outputPath, err = p.manager.ForwardFiles(ctx, current.SourceURL, current.TargetURL, current.DetectGroupedMedia, current.ForwardSilent, current.ForwardDropAuthor, current.ForwardDropMediaCaptions, progress, log)
 	case task.TypeChatExport:
 		outputPath, err = p.manager.ExportChat(ctx, current.SourceURL, runtime.DownloadDir, progress, log)
 	default:
@@ -103,12 +105,12 @@ func publicTaskError(err error) error {
 		return errors.New("当前 Telegram 账号无法访问该聊天")
 	case errors.Is(err, ErrMessageNotFound):
 		return errors.New("未找到链接对应的 Telegram 消息")
-	case errors.Is(err, ErrVideoNotFound):
-		return errors.New("链接对应的消息中没有可下载视频")
 	case errors.Is(err, ErrFileNotFound):
-		return errors.New("指定范围内没有可下载文件")
+		return errors.New("链接或指定范围内没有可处理文件")
 	case errors.Is(err, ErrProtectedContent):
-		return errors.New("该消息启用了内容保护，不能下载")
+		return errors.New("该消息启用了内容保护，不能下载或转发")
+	case errors.Is(err, ErrForwardForbidden):
+		return errors.New("目标会话不允许发送该文件")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return err
 	default:

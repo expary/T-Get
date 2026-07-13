@@ -86,6 +86,7 @@ func (s *Service) CreateMany(ctx context.Context, inputs []CreateInput) ([]Task,
 	}
 	for index := range inputs {
 		inputs[index].SourceURL = strings.TrimSpace(inputs[index].SourceURL)
+		inputs[index].TargetURL = strings.TrimSpace(inputs[index].TargetURL)
 		if inputs[index].Mode == "" {
 			inputs[index].Mode = ModeMessages
 		}
@@ -97,6 +98,21 @@ func (s *Service) CreateMany(ctx context.Context, inputs []CreateInput) ([]Task,
 		}
 		if inputs[index].SourceURL == "" || utf8.RuneCountInString(inputs[index].SourceURL) > 4096 || strings.ContainsAny(inputs[index].SourceURL, "\x00\r\n") {
 			return nil, ErrInvalidSourceURL
+		}
+		if inputs[index].Type == TypeForward {
+			if inputs[index].Mode != ModeMessages {
+				return nil, ErrInvalidMode
+			}
+			if inputs[index].TargetURL == "" || utf8.RuneCountInString(inputs[index].TargetURL) > 4096 || strings.ContainsAny(inputs[index].TargetURL, "\x00\r\n") {
+				return nil, ErrInvalidTargetURL
+			}
+			if inputs[index].RangeType != "" || inputs[index].RangeStart != 0 || inputs[index].RangeEnd != 0 || inputs[index].IncludeDiscussion {
+				return nil, ErrInvalidForward
+			}
+			continue
+		}
+		if inputs[index].TargetURL != "" || inputs[index].ForwardSilent || inputs[index].ForwardDropAuthor || inputs[index].ForwardDropMediaCaptions {
+			return nil, ErrInvalidForward
 		}
 		if inputs[index].Mode == ModeChat {
 			if !inputs[index].RangeType.valid(inputs[index].RangeStart, inputs[index].RangeEnd) || inputs[index].DetectGroupedMedia {
